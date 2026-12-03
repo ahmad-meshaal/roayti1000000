@@ -4,8 +4,10 @@ import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { ensureDbReady } from "@workspace/db";
+import { restoreUnapprovedBlackenedImages } from "./lib/imageModeration";
 
 const app: Express = express();
+let didRunStartupRestore = false;
 
 app.use(
   pinoHttp({
@@ -33,6 +35,10 @@ app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 app.use("/api", async (req, res, next) => {
   try {
     await ensureDbReady();
+    if (!didRunStartupRestore) {
+      didRunStartupRestore = true;
+      await restoreUnapprovedBlackenedImages().catch(() => {});
+    }
     next();
   } catch (err) {
     next(err);

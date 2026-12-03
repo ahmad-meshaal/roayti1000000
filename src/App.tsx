@@ -6879,6 +6879,21 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
                 <RefreshCw size={13} className={loadingModRequests ? 'animate-spin' : ''} />
                 <span>تحديث قائمة المراجعة ({pendingModRequests.length})</span>
               </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await api.adminRestoreNovelImages(effectiveEmail || 'ahmad.meshaal.2040@gmail.com');
+                    showToast(res?.message || 'تمت استعادة صور الروايات والحسابات بنجاح', 'success');
+                  } catch (err: any) {
+                    showToast('فشل في الاستعادة: ' + (err?.message || 'خطأ'), 'error');
+                  }
+                }}
+                className="text-xs px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw size={13} />
+                <span>استعادة جميع صور الروايات</span>
+              </button>
             </div>
 
             {scanAllResult && (

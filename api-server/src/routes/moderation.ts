@@ -15,6 +15,7 @@ import {
   saveServerModerationKey,
   getServerModerationStatus,
   triggerBackgroundModerationSweep,
+  restoreUnapprovedBlackenedImages,
   type ModeratedImageType,
 } from "../lib/imageModeration";
 
@@ -117,6 +118,32 @@ router.post("/admin/moderation-requests/:id/decide", async (req, res) => {
 
     const result = await decideModerationRequest({ requestId: id, decision });
     res.json(result);
+  } catch (e: any) {
+    req.log.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
+ * POST /admin/restore-novel-images
+ * Restores all blackened novel covers and user photos that were changed automatically
+ * before Admin approval.
+ */
+router.post("/admin/restore-novel-images", async (req, res) => {
+  try {
+    const { adminEmail } = req.body as { adminEmail?: string };
+    if (!isAdminEmail(adminEmail)) {
+      return res.status(403).json({
+        error: "ممنوع: هذه الصلاحية محصورة حصراً بالمدير ahmad.meshaal.2040@gmail.com فقط",
+      });
+    }
+
+    const result = await restoreUnapprovedBlackenedImages();
+    res.json({
+      success: true,
+      ...result,
+      message: `تمت الاستعادة بنجاح: استُعيدت ${result.restoredNovels} صورة غلاف رواية و ${result.restoredUsers} صورة حساب، وأُزيلت ${result.clearedUnrecoverableBlack} صورة سوداء غير معتمدة من المدير.`,
+    });
   } catch (e: any) {
     req.log.error(e);
     res.status(500).json({ error: e.message });

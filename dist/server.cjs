@@ -757,8 +757,8 @@ var init_sitemap = __esm({
 
 // server.ts
 var import_express18 = __toESM(require("express"), 1);
-var import_path2 = __toESM(require("path"), 1);
-var import_fs2 = __toESM(require("fs"), 1);
+var import_path3 = __toESM(require("path"), 1);
+var import_fs3 = __toESM(require("fs"), 1);
 var import_vite = require("vite");
 
 // api-server/src/app.ts
@@ -1088,6 +1088,8 @@ var upload_default = router3;
 
 // api-server/src/lib/imageModeration.ts
 var import_crypto = __toESM(require("crypto"), 1);
+var import_fs2 = __toESM(require("fs"), 1);
+var import_path2 = __toESM(require("path"), 1);
 init_src();
 init_schema();
 var import_drizzle_orm = require("drizzle-orm");
@@ -1494,8 +1496,8 @@ async function queueImageForAdminApproval({
       )
     );
     const typeLabel = imageType === "novel_cover" ? `\u063A\u0644\u0627\u0641 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 \xAB${novelTitle || ""}\xBB` : imageType === "banner" ? "\u0635\u0648\u0631\u0629 \u0627\u0644\u063A\u0644\u0627\u0641 / \u0627\u0644\u0628\u0627\u0646\u0631" : "\u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0634\u062E\u0635\u064A\u0629";
-    const adminTitle = `\u{1F6E1}\uFE0F \u0637\u0644\u0628 \u0645\u0648\u0627\u0641\u0642\u0629 \u0625\u062F\u0627\u0631\u064A\u0629: \u0645\u0631\u0627\u062C\u0639\u0629 \u0635\u0648\u0631\u0629 @${username || "user"}`;
-    const adminBody = `\u064A\u0631\u062C\u0649 \u0645\u0631\u0627\u062C\u0639\u0629 ${typeLabel} \u0644\u062D\u0633\u0627\u0628 \xAB${displayName || "\u0645\u0633\u062A\u062E\u062F\u0645"}\xBB (@${username || "user"}). \u0627\u0641\u062A\u062D \u0644\u0648\u062D\u0629 \u0627\u0644\u062A\u062D\u0643\u0645 \u0641\u064A \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0644\u0644\u0645\u0648\u0627\u0641\u0642\u0629 \u0639\u0644\u0649 \u062A\u063A\u064A\u064A\u0631\u0647\u0627 \u0628\u0635\u0648\u0631\u0629 \u0633\u0648\u062F\u0627\u0621 \u0623\u0648 \u0627\u0644\u0631\u0641\u0636.${inspection.reason ? ` (${inspection.reason})` : ""}`;
+    const adminTitle = `\u{1F916} \u0633\u0624\u0627\u0644 \u0645\u0646 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0644\u0644\u0645\u062F\u064A\u0631: \u0647\u0644 \u0623\u063A\u064A\u0651\u0631 \u0635\u0648\u0631\u0629 @${username || "user"}\u061F`;
+    const adminBody = `\u064A\u0627 \u0645\u062F\u064A\u0631\u060C \u0641\u062D\u0635\u062A\u064F ${typeLabel} \u0644\u062D\u0633\u0627\u0628 \xAB${displayName || "\u0645\u0633\u062A\u062E\u062F\u0645"}\xBB (@${username || "user"}) \u0648\u0627\u0634\u062A\u0628\u0647\u062A \u0641\u064A \u0645\u062E\u0627\u0644\u0641\u062A\u0647\u0627.${inspection.reason ? ` (${inspection.reason})` : ""} \u0644\u0645 \u0623\u063A\u064A\u0651\u0631 \u0623\u064A \u0634\u064A\u0621 \u0648\u0644\u0645 \u0623\u0645\u0646\u0639 \u0627\u0644\u0643\u0627\u062A\u0628 \u0645\u0646 \u0627\u0644\u0646\u0634\u0631 \u2014 \u0647\u0644 \u062A\u0648\u0627\u0641\u0642 \u0639\u0644\u0649 \u0627\u0633\u062A\u0628\u062F\u0627\u0644\u0647\u0627 \u0628\u0635\u0648\u0631\u0629 \u0633\u0648\u062F\u0627\u0621 \u0648\u0625\u0631\u0633\u0627\u0644 \u062A\u0646\u0628\u064A\u0647 \u0644\u0644\u0639\u0645\u064A\u0644 \u0623\u0645 \u062A\u0631\u0641\u0636\u061F \u0627\u0641\u062A\u062D \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0644\u0644\u0627\u062E\u062A\u064A\u0627\u0631.`;
     for (const admin of adminUsers) {
       await db.insert(notificationsTable).values({
         uid: admin.uid,
@@ -1658,6 +1660,201 @@ function triggerBackgroundModerationSweep(extraApiKey) {
       backgroundSweepRunning = false;
     }
   })();
+}
+var STORAGE_BUCKET2 = process.env.FIREBASE_STORAGE_BUCKET || "gen-lang-client-0313303198.firebasestorage.app";
+var FIREBASE_API_KEY2 = process.env.FIREBASE_API_KEY || "AIzaSyDPHpkz-G0wKRSePRSYz2FMc_HR8iuTgFw";
+function loadSeedMediaMaps() {
+  const novelCovers = /* @__PURE__ */ new Map();
+  const userPhotos = /* @__PURE__ */ new Map();
+  const candidates = [
+    import_path2.default.join(process.cwd(), "clean_inserts_perfect.sql"),
+    import_path2.default.join(process.cwd(), "dist", "clean_inserts_perfect.sql"),
+    import_path2.default.join(process.cwd(), "roayti-FULL-DATABASE.sql"),
+    import_path2.default.join(process.cwd(), "dist", "roayti-FULL-DATABASE.sql")
+  ];
+  for (const filePath of candidates) {
+    if (!import_fs2.default.existsSync(filePath)) continue;
+    try {
+      const content = import_fs2.default.readFileSync(filePath, "utf8");
+      const lines = content.split(/\r?\n/);
+      for (const line of lines) {
+        if (line.startsWith("INSERT INTO public.novels VALUES (")) {
+          const match = line.match(
+            /^INSERT INTO public\.novels VALUES \('([^']*)',\s*'([^']*)',\s*'[^']*',\s*'([^']*)',\s*'[^']*',\s*'[^']*',\s*'(?:[^']|'')*',\s*'([^']*)'/
+          );
+          if (match) {
+            const [, novelId, , authorPhoto, coverImage] = match;
+            if (coverImage && !isBlackReplacementImage(coverImage) && !novelCovers.has(novelId)) {
+              novelCovers.set(novelId, coverImage);
+            }
+            if (authorPhoto && !isBlackReplacementImage(authorPhoto)) {
+              const authorUid = match[2];
+              if (authorUid && !userPhotos.has(authorUid)) userPhotos.set(authorUid, authorPhoto);
+            }
+          }
+        } else if (line.startsWith("INSERT INTO public.users VALUES (")) {
+          const match = line.match(
+            /^INSERT INTO public\.users VALUES \('([^']*)',\s*'(?:[^']|'')*',\s*(?:'[^']*'|NULL),\s*'([^']*)',\s*'([^']*)'/
+          );
+          if (match) {
+            const [, uid, , photoUrl] = match;
+            if (photoUrl && !isBlackReplacementImage(photoUrl) && !userPhotos.has(uid)) {
+              userPhotos.set(uid, photoUrl);
+            }
+          }
+        }
+      }
+      if (novelCovers.size > 0 || userPhotos.size > 0) break;
+    } catch (err) {
+      console.warn("[Moderation Restore] Error reading seed file:", filePath, err);
+    }
+  }
+  return { novelCovers, userPhotos };
+}
+async function lookupFirebasePublicUrl(storagePaths) {
+  for (const p of storagePaths) {
+    try {
+      const encoded = encodeURIComponent(p);
+      const metaUrl = `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET2}/o/${encoded}?key=${FIREBASE_API_KEY2}`;
+      const res = await fetch(metaUrl);
+      if (res.ok) {
+        const meta = await res.json().catch(() => null);
+        const tokens = meta?.downloadTokens;
+        if (tokens && typeof tokens === "string") {
+          const firstToken = tokens.split(",")[0].trim();
+          return `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET2}/o/${encoded}?alt=media&token=${firstToken}`;
+        }
+        return `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET2}/o/${encoded}?alt=media`;
+      }
+    } catch (_) {
+    }
+  }
+  return null;
+}
+async function restoreUnapprovedBlackenedImages() {
+  let restoredNovels = 0;
+  let restoredUsers = 0;
+  let clearedUnrecoverableBlack = 0;
+  try {
+    await ensureRequestsTable();
+    const approvedRowsRes = await db.execute(
+      import_drizzle_orm.sql`SELECT user_uid, image_type, novel_id FROM image_moderation_requests WHERE status = 'approved_blackout'`
+    ).catch(() => ({ rows: [] }));
+    const approvedSet = new Set(
+      (approvedRowsRes?.rows || []).map(
+        (r) => `${r.user_uid || ""}:${r.image_type}:${r.novel_id || ""}`
+      )
+    );
+    const savedReqRes = await db.execute(import_drizzle_orm.sql`SELECT user_uid, image_type, novel_id, image_url FROM image_moderation_requests`).catch(() => ({ rows: [] }));
+    const savedCoverFromReq = /* @__PURE__ */ new Map();
+    const savedAvatarFromReq = /* @__PURE__ */ new Map();
+    const savedBannerFromReq = /* @__PURE__ */ new Map();
+    for (const r of savedReqRes?.rows || []) {
+      if (!r.image_url || isBlackReplacementImage(r.image_url)) continue;
+      if (r.image_type === "novel_cover" && r.novel_id) {
+        savedCoverFromReq.set(r.novel_id, r.image_url);
+      } else if (r.image_type === "avatar" && r.user_uid) {
+        savedAvatarFromReq.set(r.user_uid, r.image_url);
+      } else if (r.image_type === "banner" && r.user_uid) {
+        savedBannerFromReq.set(r.user_uid, r.image_url);
+      }
+    }
+    const notifRows = await db.select().from(notificationsTable).limit(500).catch(() => []);
+    const savedCoverFromNotif = /* @__PURE__ */ new Map();
+    const savedAvatarFromNotif = /* @__PURE__ */ new Map();
+    for (const n of notifRows) {
+      if (!n.actorPhoto || isBlackReplacementImage(n.actorPhoto)) continue;
+      if (n.novelId && !savedCoverFromNotif.has(n.novelId)) {
+        savedCoverFromNotif.set(n.novelId, n.actorPhoto);
+      }
+      if (n.actorUid && !n.novelId && !savedAvatarFromNotif.has(n.actorUid)) {
+        savedAvatarFromNotif.set(n.actorUid, n.actorPhoto);
+      }
+    }
+    const { novelCovers: seedNovels, userPhotos: seedUsers } = loadSeedMediaMaps();
+    const allUsers = await db.select().from(usersTable);
+    const userPhotoByUid = /* @__PURE__ */ new Map();
+    for (const user of allUsers) {
+      let currentPhoto = user.photoURL || "";
+      if (isBlackReplacementImage(currentPhoto) && !approvedSet.has(`${user.uid}:avatar:`)) {
+        let restored = savedAvatarFromReq.get(user.uid) || savedAvatarFromNotif.get(user.uid) || seedUsers.get(user.uid) || await lookupFirebasePublicUrl([
+          `avatars/${user.uid}.png`,
+          `avatars/${user.uid}.jpg`,
+          `avatars/${user.uid}.jpeg`,
+          `avatars/${user.uid}.webp`
+        ]);
+        if (restored && !isBlackReplacementImage(restored)) {
+          await db.update(usersTable).set({ photoURL: restored, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, user.uid));
+          currentPhoto = restored;
+          restoredUsers++;
+        } else {
+          await db.update(usersTable).set({ photoURL: "", updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, user.uid));
+          currentPhoto = "";
+          clearedUnrecoverableBlack++;
+        }
+      }
+      userPhotoByUid.set(user.uid, currentPhoto);
+      if (user.bannerURL && isBlackReplacementImage(user.bannerURL) && !approvedSet.has(`${user.uid}:banner:`)) {
+        const restoredBanner = savedBannerFromReq.get(user.uid) || await lookupFirebasePublicUrl([
+          `banners/${user.uid}.jpg`,
+          `banners/${user.uid}.png`,
+          `banners/${user.uid}.jpeg`,
+          `banners/${user.uid}.webp`
+        ]);
+        await db.update(usersTable).set({ bannerURL: restoredBanner || "", updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, user.uid));
+        if (restoredBanner) restoredUsers++;
+        else clearedUnrecoverableBlack++;
+      }
+    }
+    const allNovels = await db.select().from(novelsTable);
+    for (const novel of allNovels) {
+      const updates = {};
+      if (isBlackReplacementImage(novel.coverImage) && !approvedSet.has(`${novel.authorUid}:novel_cover:${novel.id}`)) {
+        const restoredCover = savedCoverFromReq.get(novel.id) || savedCoverFromNotif.get(novel.id) || seedNovels.get(novel.id) || await lookupFirebasePublicUrl([
+          `covers/${novel.id}.png`,
+          `covers/${novel.id}.jpg`,
+          `covers/${novel.id}.jpeg`,
+          `covers/${novel.id}.webp`
+        ]);
+        if (restoredCover && !isBlackReplacementImage(restoredCover)) {
+          updates.coverImage = restoredCover;
+          restoredNovels++;
+        } else {
+          updates.coverImage = "";
+          clearedUnrecoverableBlack++;
+        }
+      }
+      if (isBlackReplacementImage(novel.authorPhoto) && !approvedSet.has(`${novel.authorUid}:avatar:`)) {
+        const restoredAuthorPhoto = userPhotoByUid.get(novel.authorUid) || "";
+        updates.authorPhoto = isBlackReplacementImage(restoredAuthorPhoto) ? "" : restoredAuthorPhoto;
+      }
+      if (Object.keys(updates).length > 0) {
+        await db.update(novelsTable).set({ ...updates, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(novelsTable.id, novel.id));
+      }
+    }
+    const allComments = await db.select().from(commentsTable).catch(() => []);
+    for (const comment of allComments) {
+      if (isBlackReplacementImage(comment.authorPhoto) && !approvedSet.has(`${comment.authorUid}:avatar:`)) {
+        const restoredAuthorPhoto = userPhotoByUid.get(comment.authorUid) || "";
+        await db.update(commentsTable).set({
+          authorPhoto: isBlackReplacementImage(restoredAuthorPhoto) ? "" : restoredAuthorPhoto
+        }).where((0, import_drizzle_orm.eq)(commentsTable.id, comment.id)).catch(() => {
+        });
+      }
+    }
+    for (const n of notifRows) {
+      if (n.type === "moderation_notice" && !approvedSet.has(`${n.uid}:avatar:`) && !approvedSet.has(`${n.uid}:banner:`) && !approvedSet.has(`${n.uid}:novel_cover:${n.novelId || ""}`)) {
+        await db.delete(notificationsTable).where((0, import_drizzle_orm.eq)(notificationsTable.id, n.id)).catch(() => {
+        });
+      }
+    }
+    console.log(
+      `[Moderation Restore] Completed: restoredNovels=${restoredNovels}, restoredUsers=${restoredUsers}, clearedUnrecoverableBlack=${clearedUnrecoverableBlack}`
+    );
+  } catch (err) {
+    console.warn("[Moderation Restore] Error restoring blackened images:", err);
+  }
+  return { restoredNovels, restoredUsers, clearedUnrecoverableBlack };
 }
 
 // api-server/src/routes/users.ts
@@ -3030,6 +3227,25 @@ router15.post("/admin/moderation-requests/:id/decide", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
+router15.post("/admin/restore-novel-images", async (req, res) => {
+  try {
+    const { adminEmail } = req.body;
+    if (!isAdminEmail2(adminEmail)) {
+      return res.status(403).json({
+        error: "\u0645\u0645\u0646\u0648\u0639: \u0647\u0630\u0647 \u0627\u0644\u0635\u0644\u0627\u062D\u064A\u0629 \u0645\u062D\u0635\u0648\u0631\u0629 \u062D\u0635\u0631\u0627\u064B \u0628\u0627\u0644\u0645\u062F\u064A\u0631 ahmad.meshaal.2040@gmail.com \u0641\u0642\u0637"
+      });
+    }
+    const result = await restoreUnapprovedBlackenedImages();
+    res.json({
+      success: true,
+      ...result,
+      message: `\u062A\u0645\u062A \u0627\u0644\u0627\u0633\u062A\u0639\u0627\u062F\u0629 \u0628\u0646\u062C\u0627\u062D: \u0627\u0633\u062A\u064F\u0639\u064A\u062F\u062A ${result.restoredNovels} \u0635\u0648\u0631\u0629 \u063A\u0644\u0627\u0641 \u0631\u0648\u0627\u064A\u0629 \u0648 ${result.restoredUsers} \u0635\u0648\u0631\u0629 \u062D\u0633\u0627\u0628\u060C \u0648\u0623\u064F\u0632\u064A\u0644\u062A ${result.clearedUnrecoverableBlack} \u0635\u0648\u0631\u0629 \u0633\u0648\u062F\u0627\u0621 \u063A\u064A\u0631 \u0645\u0639\u062A\u0645\u062F\u0629 \u0645\u0646 \u0627\u0644\u0645\u062F\u064A\u0631.`
+    });
+  } catch (e) {
+    req.log.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
 router15.post("/admin/moderate-user-image", async (req, res) => {
   try {
     const { adminEmail, targetUid, imageType = "avatar", novelId } = req.body;
@@ -3191,6 +3407,7 @@ var logger = (0, import_pino.default)({
 // api-server/src/app.ts
 init_src();
 var app = (0, import_express17.default)();
+var didRunStartupRestore = false;
 app.use(
   (0, import_pino_http.default)({
     logger,
@@ -3216,6 +3433,11 @@ app.use(import_express17.default.urlencoded({ extended: true, limit: "15mb" }));
 app.use("/api", async (req, res, next) => {
   try {
     await ensureDbReady();
+    if (!didRunStartupRestore) {
+      didRunStartupRestore = true;
+      await restoreUnapprovedBlackenedImages().catch(() => {
+      });
+    }
     next();
   } catch (err) {
     next(err);
@@ -3232,19 +3454,19 @@ async function startServer() {
   const app2 = (0, import_express18.default)();
   const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3e3;
   app2.get("/dist_complete.zip", (req, res) => {
-    const filePath = import_path2.default.join(process.cwd(), "dist_complete.zip");
+    const filePath = import_path3.default.join(process.cwd(), "dist_complete.zip");
     res.download(filePath, "dist_complete.zip");
   });
   app2.get("/download-dist-zip", (req, res) => {
-    const filePath = import_path2.default.join(process.cwd(), "dist_complete.zip");
+    const filePath = import_path3.default.join(process.cwd(), "dist_complete.zip");
     res.download(filePath, "dist_complete.zip");
   });
   app2.get("/roayti-full-project.zip", (req, res) => {
-    const filePath = import_path2.default.join(process.cwd(), "roayti-full-project.zip");
+    const filePath = import_path3.default.join(process.cwd(), "roayti-full-project.zip");
     res.download(filePath, "roayti-full-project.zip");
   });
   app2.get("/download-project-zip", (req, res) => {
-    const filePath = import_path2.default.join(process.cwd(), "roayti-full-project.zip");
+    const filePath = import_path3.default.join(process.cwd(), "roayti-full-project.zip");
     res.download(filePath, "roayti-full-project.zip");
   });
   app2.get("/sitemap.xml", async (req, res) => {
@@ -3290,7 +3512,7 @@ Sitemap: ${proto}://${host}/sitemap.xml
     res.send("google.com, pub-7108609286164560, DIRECT, f08c47fec0942fa0\n");
   });
   app2.use(app_default);
-  const isProduction = process.env.NODE_ENV === "production" || import_fs2.default.existsSync(import_path2.default.join(process.cwd(), "dist", "index.html"));
+  const isProduction = process.env.NODE_ENV === "production" || import_fs3.default.existsSync(import_path3.default.join(process.cwd(), "dist", "index.html"));
   if (!isProduction) {
     const vite = await (0, import_vite.createServer)({
       server: { middlewareMode: true },
@@ -3298,12 +3520,12 @@ Sitemap: ${proto}://${host}/sitemap.xml
     });
     app2.use(vite.middlewares);
   } else {
-    const distPath = import_path2.default.join(process.cwd(), "dist");
+    const distPath = import_path3.default.join(process.cwd(), "dist");
     app2.use(import_express18.default.static(distPath, { index: false }));
     app2.get("*", async (req, res) => {
       try {
-        const indexPath = import_path2.default.join(distPath, "index.html");
-        let html = import_fs2.default.readFileSync(indexPath, "utf8");
+        const indexPath = import_path3.default.join(distPath, "index.html");
+        let html = import_fs3.default.readFileSync(indexPath, "utf8");
         let novelId = req.query.novelId || req.query.id;
         if (!novelId && req.path.startsWith("/novel/")) {
           novelId = req.path.split("/")[2];
@@ -3365,7 +3587,7 @@ Sitemap: ${proto}://${host}/sitemap.xml
         }
         res.send(html);
       } catch (err) {
-        res.sendFile(import_path2.default.join(distPath, "index.html"));
+        res.sendFile(import_path3.default.join(distPath, "index.html"));
       }
     });
   }

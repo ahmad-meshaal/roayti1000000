@@ -1,4 +1,6 @@
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 import { db } from "@workspace/db";
 import {
   usersTable,
@@ -566,8 +568,8 @@ export async function queueImageForAdminApproval({
           ? "صورة الغلاف / البانر"
           : "الصورة الشخصية";
 
-    const adminTitle = `🛡️ طلب موافقة إدارية: مراجعة صورة @${username || "user"}`;
-    const adminBody = `يرجى مراجعة ${typeLabel} لحساب «${displayName || "مستخدم"}» (@${username || "user"}). افتح لوحة التحكم في الإعدادات للموافقة على تغييرها بصورة سوداء أو الرفض.${inspection.reason ? ` (${inspection.reason})` : ""}`;
+    const adminTitle = `🤖 سؤال من الذكاء الاصطناعي للمدير: هل أغيّر صورة @${username || "user"}؟`;
+    const adminBody = `يا مدير، فحصتُ ${typeLabel} لحساب «${displayName || "مستخدم"}» (@${username || "user"}) واشتبهت في مخالفتها.${inspection.reason ? ` (${inspection.reason})` : ""} لم أغيّر أي شيء ولم أمنع الكاتب من النشر — هل توافق على استبدالها بصورة سوداء وإرسال تنبيه للعميل أم ترفض؟ افتح الإعدادات للاختيار.`;
 
     for (const admin of adminUsers) {
       await db
@@ -783,4 +785,290 @@ export function triggerBackgroundModerationSweep(extraApiKey?: string) {
       backgroundSweepRunning = false;
     }
   })();
+}
+
+const STORAGE_BUCKET =
+  process.env.FIREBASE_STORAGE_BUCKET || "gen-lang-client-0313303198.firebasestorage.app";
+const FIREBASE_API_KEY =
+  process.env.FIREBASE_API_KEY || "AIzaSyDPHpkz-G0wKRSePRSYz2FMc_HR8iuTgFw";
+
+function loadSeedMediaMaps(): {
+  novelCovers: Map<string, string>;
+  userPhotos: Map<string, string>;
+} {
+  const novelCovers = new Map<string, string>();
+  const userPhotos = new Map<string, string>();
+
+  const candidates = [
+    path.join(process.cwd(), "clean_inserts_perfect.sql"),
+    path.join(process.cwd(), "dist", "clean_inserts_perfect.sql"),
+    path.join(process.cwd(), "roayti-FULL-DATABASE.sql"),
+    path.join(process.cwd(), "dist", "roayti-FULL-DATABASE.sql"),
+  ];
+
+  for (const filePath of candidates) {
+    if (!fs.existsSync(filePath)) continue;
+    try {
+      const content = fs.readFileSync(filePath, "utf8");
+      const lines = content.split(/\r?\n/);
+
+      for (const line of lines) {
+        if (line.startsWith("INSERT INTO public.novels VALUES (")) {
+          // Format: VALUES ('id', 'author_uid', 'author_name', 'author_photo', 'title', 'genre', 'summary', 'cover_image', ...)
+          const match = line.match(
+            /^INSERT INTO public\.novels VALUES \('([^']*)',\s*'([^']*)',\s*'[^']*',\s*'([^']*)',\s*'[^']*',\s*'[^']*',\s*'(?:[^']|'')*',\s*'([^']*)'/
+          );
+          if (match) {
+            const [, novelId, , authorPhoto, coverImage] = match;
+            if (coverImage && !isBlackReplacementImage(coverImage) && !novelCovers.has(novelId)) {
+              novelCovers.set(novelId, coverImage);
+            }
+            if (authorPhoto && !isBlackReplacementImage(authorPhoto)) {
+              const authorUid = match[2];
+              if (authorUid && !userPhotos.has(authorUid)) userPhotos.set(authorUid, authorPhoto);
+            }
+          }
+        } else if (line.startsWith("INSERT INTO public.users VALUES (")) {
+          // Format: VALUES ('uid', 'display_name', 'username'|NULL, 'email', 'photo_url', 'banner_url', ...)
+          const match = line.match(
+            /^INSERT INTO public\.users VALUES \('([^']*)',\s*'(?:[^']|'')*',\s*(?:'[^']*'|NULL),\s*'([^']*)',\s*'([^']*)'/
+          );
+          if (match) {
+            const [, uid, , photoUrl] = match;
+            if (photoUrl && !isBlackReplacementImage(photoUrl) && !userPhotos.has(uid)) {
+              userPhotos.set(uid, photoUrl);
+            }
+          }
+        }
+      }
+      if (novelCovers.size > 0 || userPhotos.size > 0) break;
+    } catch (err) {
+      console.warn("[Moderation Restore] Error reading seed file:", filePath, err);
+    }
+  }
+
+  return { novelCovers, userPhotos };
+}
+
+async function lookupFirebasePublicUrl(storagePaths: string[]): Promise<string | null> {
+  for (const p of storagePaths) {
+    try {
+      const encoded = encodeURIComponent(p);
+      const metaUrl = `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/${encoded}?key=${FIREBASE_API_KEY}`;
+      const res = await fetch(metaUrl);
+      if (res.ok) {
+        const meta: any = await res.json().catch(() => null);
+        const tokens = meta?.downloadTokens;
+        if (tokens && typeof tokens === "string") {
+          const firstToken = tokens.split(",")[0].trim();
+          return `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/${encoded}?alt=media&token=${firstToken}`;
+        }
+        return `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/${encoded}?alt=media`;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+/**
+ * Restores any novel covers, author photos, or user avatars/banners that were turned black
+ * WITHOUT explicit admin approval ('approved_blackout').
+ */
+export async function restoreUnapprovedBlackenedImages(): Promise<{
+  restoredNovels: number;
+  restoredUsers: number;
+  clearedUnrecoverableBlack: number;
+}> {
+  let restoredNovels = 0;
+  let restoredUsers = 0;
+  let clearedUnrecoverableBlack = 0;
+
+  try {
+    await ensureRequestsTable();
+
+    // Load explicit admin approvals so we respect intentional blackouts
+    const approvedRowsRes: any = await db
+      .execute(
+        sql`SELECT user_uid, image_type, novel_id FROM image_moderation_requests WHERE status = 'approved_blackout'`
+      )
+      .catch(() => ({ rows: [] }));
+
+    const approvedSet = new Set<string>(
+      (approvedRowsRes?.rows || []).map(
+        (r: any) => `${r.user_uid || ""}:${r.image_type}:${r.novel_id || ""}`
+      )
+    );
+
+    // Load all recoverable URLs from moderation requests & notifications history
+    const savedReqRes: any = await db
+      .execute(sql`SELECT user_uid, image_type, novel_id, image_url FROM image_moderation_requests`)
+      .catch(() => ({ rows: [] }));
+
+    const savedCoverFromReq = new Map<string, string>();
+    const savedAvatarFromReq = new Map<string, string>();
+    const savedBannerFromReq = new Map<string, string>();
+    for (const r of savedReqRes?.rows || []) {
+      if (!r.image_url || isBlackReplacementImage(r.image_url)) continue;
+      if (r.image_type === "novel_cover" && r.novel_id) {
+        savedCoverFromReq.set(r.novel_id, r.image_url);
+      } else if (r.image_type === "avatar" && r.user_uid) {
+        savedAvatarFromReq.set(r.user_uid, r.image_url);
+      } else if (r.image_type === "banner" && r.user_uid) {
+        savedBannerFromReq.set(r.user_uid, r.image_url);
+      }
+    }
+
+    const notifRows = await db.select().from(notificationsTable).limit(500).catch(() => []);
+    const savedCoverFromNotif = new Map<string, string>();
+    const savedAvatarFromNotif = new Map<string, string>();
+    for (const n of notifRows) {
+      if (!n.actorPhoto || isBlackReplacementImage(n.actorPhoto)) continue;
+      if (n.novelId && !savedCoverFromNotif.has(n.novelId)) {
+        savedCoverFromNotif.set(n.novelId, n.actorPhoto);
+      }
+      if (n.actorUid && !n.novelId && !savedAvatarFromNotif.has(n.actorUid)) {
+        savedAvatarFromNotif.set(n.actorUid, n.actorPhoto);
+      }
+    }
+
+    const { novelCovers: seedNovels, userPhotos: seedUsers } = loadSeedMediaMaps();
+
+    // 1. Restore blackened users first
+    const allUsers = await db.select().from(usersTable);
+    const userPhotoByUid = new Map<string, string>();
+
+    for (const user of allUsers) {
+      let currentPhoto = user.photoURL || "";
+      if (isBlackReplacementImage(currentPhoto) && !approvedSet.has(`${user.uid}:avatar:`)) {
+        let restored =
+          savedAvatarFromReq.get(user.uid) ||
+          savedAvatarFromNotif.get(user.uid) ||
+          seedUsers.get(user.uid) ||
+          (await lookupFirebasePublicUrl([
+            `avatars/${user.uid}.png`,
+            `avatars/${user.uid}.jpg`,
+            `avatars/${user.uid}.jpeg`,
+            `avatars/${user.uid}.webp`,
+          ]));
+
+        if (restored && !isBlackReplacementImage(restored)) {
+          await db
+            .update(usersTable)
+            .set({ photoURL: restored, updatedAt: new Date() })
+            .where(eq(usersTable.uid, user.uid));
+          currentPhoto = restored;
+          restoredUsers++;
+        } else {
+          await db
+            .update(usersTable)
+            .set({ photoURL: "", updatedAt: new Date() })
+            .where(eq(usersTable.uid, user.uid));
+          currentPhoto = "";
+          clearedUnrecoverableBlack++;
+        }
+      }
+      userPhotoByUid.set(user.uid, currentPhoto);
+
+      if (
+        user.bannerURL &&
+        isBlackReplacementImage(user.bannerURL) &&
+        !approvedSet.has(`${user.uid}:banner:`)
+      ) {
+        const restoredBanner =
+          savedBannerFromReq.get(user.uid) ||
+          (await lookupFirebasePublicUrl([
+            `banners/${user.uid}.jpg`,
+            `banners/${user.uid}.png`,
+            `banners/${user.uid}.jpeg`,
+            `banners/${user.uid}.webp`,
+          ]));
+        await db
+          .update(usersTable)
+          .set({ bannerURL: restoredBanner || "", updatedAt: new Date() })
+          .where(eq(usersTable.uid, user.uid));
+        if (restoredBanner) restoredUsers++;
+        else clearedUnrecoverableBlack++;
+      }
+    }
+
+    // 2. Restore all blackened novel covers and authorPhotos
+    const allNovels = await db.select().from(novelsTable);
+    for (const novel of allNovels) {
+      const updates: Record<string, any> = {};
+
+      if (
+        isBlackReplacementImage(novel.coverImage) &&
+        !approvedSet.has(`${novel.authorUid}:novel_cover:${novel.id}`)
+      ) {
+        const restoredCover =
+          savedCoverFromReq.get(novel.id) ||
+          savedCoverFromNotif.get(novel.id) ||
+          seedNovels.get(novel.id) ||
+          (await lookupFirebasePublicUrl([
+            `covers/${novel.id}.png`,
+            `covers/${novel.id}.jpg`,
+            `covers/${novel.id}.jpeg`,
+            `covers/${novel.id}.webp`,
+          ]));
+
+        if (restoredCover && !isBlackReplacementImage(restoredCover)) {
+          updates.coverImage = restoredCover;
+          restoredNovels++;
+        } else {
+          updates.coverImage = "";
+          clearedUnrecoverableBlack++;
+        }
+      }
+
+      if (
+        isBlackReplacementImage(novel.authorPhoto) &&
+        !approvedSet.has(`${novel.authorUid}:avatar:`)
+      ) {
+        const restoredAuthorPhoto = userPhotoByUid.get(novel.authorUid) || "";
+        updates.authorPhoto = isBlackReplacementImage(restoredAuthorPhoto)
+          ? ""
+          : restoredAuthorPhoto;
+      }
+
+      if (Object.keys(updates).length > 0) {
+        await db
+          .update(novelsTable)
+          .set({ ...updates, updatedAt: new Date() })
+          .where(eq(novelsTable.id, novel.id));
+      }
+    }
+
+    // 3. Also restore commentsTable.authorPhoto if it was turned black without approval
+    const allComments = await db.select().from(commentsTable).catch(() => []);
+    for (const comment of allComments) {
+      if (
+        isBlackReplacementImage(comment.authorPhoto) &&
+        !approvedSet.has(`${comment.authorUid}:avatar:`)
+      ) {
+        const restoredAuthorPhoto = userPhotoByUid.get(comment.authorUid) || "";
+        await db
+          .update(commentsTable)
+          .set({
+            authorPhoto: isBlackReplacementImage(restoredAuthorPhoto) ? "" : restoredAuthorPhoto,
+          })
+          .where(eq(commentsTable.id, comment.id))
+          .catch(() => {});
+      }
+    }
+
+    // 4. Remove automatic removal notifications sent before admin approval existed
+    for (const n of notifRows) {
+      if (n.type === "moderation_notice" && !approvedSet.has(`${n.uid}:avatar:`) && !approvedSet.has(`${n.uid}:banner:`) && !approvedSet.has(`${n.uid}:novel_cover:${n.novelId || ""}`)) {
+        await db.delete(notificationsTable).where(eq(notificationsTable.id, n.id)).catch(() => {});
+      }
+    }
+
+    console.log(
+      `[Moderation Restore] Completed: restoredNovels=${restoredNovels}, restoredUsers=${restoredUsers}, clearedUnrecoverableBlack=${clearedUnrecoverableBlack}`
+    );
+  } catch (err) {
+    console.warn("[Moderation Restore] Error restoring blackened images:", err);
+  }
+
+  return { restoredNovels, restoredUsers, clearedUnrecoverableBlack };
 }

@@ -149,6 +149,9 @@ export const decideModerationRequest = (id: string, adminEmail: string, decision
     body: JSON.stringify({ adminEmail, decision }),
   });
 
+export const adminRestoreNovelImages = (adminEmail: string) =>
+  req<any>('/admin/restore-novel-images', { method: 'POST', body: JSON.stringify({ adminEmail }) });
+
 // ─── Sitemap ──────────────────────────────────────────────────────────────────
 export const getSitemapData = () => req<any>('/sitemap-data');
 
