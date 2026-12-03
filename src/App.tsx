@@ -197,6 +197,7 @@ import {
   Upload,
   Code,
   ShieldAlert,
+  Crown,
 } from 'lucide-react';
 import { motion, AnimatePresence } from './lib/motion';
 import Markdown from 'react-markdown';
@@ -1016,7 +1017,7 @@ const ProfileView = ({
           )}
           {currentUserId && currentUserId === uid && (
             <>
-              <NotificationBell currentUserId={currentUserId} userDisplayName={profile?.displayName || t('unknown_author')} novels={userNovels || []} follows={[]} onNavigateView={(v, extraId) => { if (extraId && v === 'profile') { setSelectedProfileUid(extraId); } setView(v); }} isMobileProfile={true} />
+              <NotificationBell currentUserId={currentUserId} userDisplayName={profile?.displayName || t('unknown_author')} novels={userNovels || []} follows={[]} onNavigateView={(v, extraId) => { if (extraId && v === 'profile') { onOpenProfile(extraId); return; } setView(v); }} isMobileProfile={true} />
               <button 
                 onClick={() => setView('settings')}
                 className="monochrome-button-outline p-2 rounded-full active:scale-90"
@@ -2165,31 +2166,6 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
     const duration = message.includes('الشريعة') || (type === 'error' && message.length > 50) ? 7500 : 3000;
     setTimeout(() => setToast(null), duration);
   };
-
-  useEffect(() => {
-    const onModerationNotice = (e: Event) => {
-      const detail = (e as CustomEvent)?.detail;
-      if (detail?.message) {
-        showToast(detail.message, 'error');
-      }
-      if (effectiveUserId) {
-        api.getUser(effectiveUserId).then(u => {
-          if (u) setUserProfile(u as UserProfile);
-        }).catch(() => {});
-      }
-    };
-    window.addEventListener('roayti-moderation-notice', onModerationNotice);
-    return () => window.removeEventListener('roayti-moderation-notice', onModerationNotice);
-  }, [effectiveUserId]);
-
-  // Automatically sync admin's custom Gemini API key to the server so moderation runs for all users
-  useEffect(() => {
-    if (!isAdmin) return;
-    const savedKey = typeof localStorage !== 'undefined' ? (localStorage.getItem('custom_gemini_api_key') || '').trim() : '';
-    if (savedKey && savedKey.length >= 15) {
-      api.saveServerModerationKey(effectiveEmail || 'ahmad.meshaal.2040@gmail.com', savedKey, true).catch(() => {});
-    }
-  }, [isAdmin, effectiveEmail]);
   const [selectedNovel, setSelectedNovel] = useState<Novel | null>(null);
   const [selectedChapter, setSelectedChapter] = useState<Chapter | null>(null);
   const [selectedProfileUid, setSelectedProfileUid] = useState<string | null>(null);
@@ -2227,6 +2203,31 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
 
   const effectiveEmail = allUserEmails[0] || (isClerkEnabled ? clerkUser?.primaryEmailAddress?.emailAddress : user?.email) || '';
   const isAdmin = allUserEmails.some(isAdminEmail);
+
+  useEffect(() => {
+    const onModerationNotice = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.message) {
+        showToast(detail.message, 'error');
+      }
+      if (effectiveUserId) {
+        api.getUser(effectiveUserId).then(u => {
+          if (u) setUserProfile(u as UserProfile);
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener('roayti-moderation-notice', onModerationNotice);
+    return () => window.removeEventListener('roayti-moderation-notice', onModerationNotice);
+  }, [effectiveUserId]);
+
+  // Automatically sync admin's custom Gemini API key to the server so moderation runs for all users
+  useEffect(() => {
+    if (!isAdmin) return;
+    const savedKey = typeof localStorage !== 'undefined' ? (localStorage.getItem('custom_gemini_api_key') || '').trim() : '';
+    if (savedKey && savedKey.length >= 15) {
+      api.saveServerModerationKey(effectiveEmail || 'ahmad.meshaal.2040@gmail.com', savedKey, true).catch(() => {});
+    }
+  }, [isAdmin, effectiveEmail]);
 
   const isPro = true;
   const [searching, setSearching] = useState(false);

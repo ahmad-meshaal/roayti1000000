@@ -447,7 +447,7 @@ export async function sendModerationNotices({
           read: false,
           createdAt: new Date(),
         })
-        .catch((err) => console.warn("[Moderation] Error sending user notice:", err));
+        .catch((err: any) => console.warn("[Moderation] Error sending user notice:", err));
     }
 
     // 2. Notify exclusively the admin (ahmad.meshaal.2040@gmail.com)
@@ -488,7 +488,7 @@ export async function sendModerationNotices({
           read: false,
           createdAt: new Date(),
         })
-        .catch((err) => console.warn("[Moderation] Error inserting admin alert:", err));
+        .catch((err: any) => console.warn("[Moderation] Error inserting admin alert:", err));
     }
   } catch (err) {
     console.warn("[Moderation] sendModerationNotices failed:", err);
