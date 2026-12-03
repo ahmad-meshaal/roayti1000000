@@ -20,6 +20,7 @@ export interface AppNotification {
   actionView?: string;
   isServer?: boolean;
   actorUid?: string;
+  actorPhoto?: string;
 }
 
 interface NotificationBellProps {
@@ -171,6 +172,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
               read: !!s.read,
               isServer: true,
               actorUid: s.actorUid || undefined,
+              actorPhoto: s.actorPhoto || undefined,
             }));
 
             // Merge by unique ID
@@ -295,8 +297,8 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       onNavigateView('settings');
       return;
     }
-    if (item.type === 'admin_moderation_alert' && item.actorUid && onNavigateView) {
-      onNavigateView('profile', item.actorUid);
+    if (item.type === 'admin_moderation_alert' && onNavigateView) {
+      onNavigateView('settings');
       return;
     }
     if (item.actionView && onNavigateView) {
@@ -458,6 +460,12 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                       <p className={`text-[11px] text-gray-700 leading-relaxed ${isImportantAlert ? '' : 'line-clamp-2'}`}>
                         {isAr ? item.messageAr : item.messageEn}
                       </p>
+                      {item.type === 'admin_moderation_alert' && item.actorPhoto && !item.actorPhoto.includes('iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAI') && (
+                        <div className="mt-2 flex items-center gap-2">
+                          <img src={item.actorPhoto} alt="" className="w-10 h-10 rounded-lg object-cover border border-red-200" referrerPolicy="no-referrer" />
+                          <span className="text-[10px] font-bold text-red-700 underline">اضغط للموافقة على التغيير أو الرفض ←</span>
+                        </div>
+                      )}
                     </div>
 
                     {!item.read && (

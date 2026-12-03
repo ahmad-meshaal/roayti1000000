@@ -7,8 +7,10 @@ import {
   BLACK_REPLACEMENT_IMAGE,
   USER_MODERATION_REMOVAL_MESSAGE,
   isBlackReplacementImage,
-  inspectImageForViolation,
-  sendModerationNotices,
+  queueImageForAdminApproval,
+  listModerationRequests,
+  decideModerationRequest,
+  sendClientRemovalNotice,
   syncBlackAvatarAcrossUserContent,
   saveServerModerationKey,
   getServerModerationStatus,
@@ -20,7 +22,6 @@ const router = Router();
 
 /**
  * GET /admin/moderation-status
- * Checks whether the server currently has an active Gemini Vision API key for automatic image moderation.
  */
 router.get("/admin/moderation-status", async (_req, res) => {
   try {
@@ -33,8 +34,6 @@ router.get("/admin/moderation-status", async (_req, res) => {
 
 /**
  * POST /admin/moderation-key
- * Allows admin (ahmad.meshaal.2040@gmail.com) to save/sync their Gemini API key to the server database
- * so automatic Sharia image moderation works for ALL users on all devices.
  */
 router.post("/admin/moderation-key", async (req, res) => {
   try {
@@ -66,7 +65,7 @@ router.post("/admin/moderation-key", async (req, res) => {
     res.json({
       success: true,
       hasKey: true,
-      message: "تم ربط وتفعيل مفتاح الرقابة التلقائية على السيرفر لجميع المستخدمين بنجاح ✓",
+      message: "تم ربط وتفعيل مفتاح الفحص بالذكاء الاصطناعي على السيرفر بنجاح ✓",
     });
   } catch (e: any) {
     req.log.error(e);
@@ -75,19 +74,66 @@ router.post("/admin/moderation-key", async (req, res) => {
 });
 
 /**
+ * GET /admin/moderation-requests?adminEmail=...
+ * Returns all pending moderation review requests awaiting Admin approval or rejection.
+ */
+router.get("/admin/moderation-requests", async (req, res) => {
+  try {
+    const { adminEmail } = req.query as { adminEmail?: string };
+    if (!isAdminEmail(adminEmail)) {
+      return res.status(403).json({
+        error: "ممنوع: هذه الصلاحية محصورة حصراً بالمدير ahmad.meshaal.2040@gmail.com فقط",
+      });
+    }
+    const requests = await listModerationRequests();
+    res.json(requests);
+  } catch (e: any) {
+    req.log.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
+ * POST /admin/moderation-requests/:id/decide
+ * Admin explicitly approves (changes image to black + notifies client) or rejects (keeps image intact).
+ */
+router.post("/admin/moderation-requests/:id/decide", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { adminEmail, decision } = req.body as {
+      adminEmail?: string;
+      decision: "approve" | "reject";
+    };
+
+    if (!isAdminEmail(adminEmail)) {
+      return res.status(403).json({
+        error: "ممنوع: هذه الصلاحية محصورة حصراً بالمدير ahmad.meshaal.2040@gmail.com فقط",
+      });
+    }
+
+    if (decision !== "approve" && decision !== "reject") {
+      return res.status(400).json({ error: "decision must be 'approve' or 'reject'" });
+    }
+
+    const result = await decideModerationRequest({ requestId: id, decision });
+    res.json(result);
+  } catch (e: any) {
+    req.log.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
  * POST /admin/moderate-user-image
- * Exclusively for admin (ahmad.meshaal.2040@gmail.com) to manually remove an offending
- * avatar, banner, or novel cover, replace it with a pure black image, and send
- * the official Sharia/morals removal message to the user.
+ * Direct 1-click admin action on a specific profile or novel cover (Admin explicitly initiates it).
  */
 router.post("/admin/moderate-user-image", async (req, res) => {
   try {
-    const { adminEmail, targetUid, imageType = "avatar", novelId, reason } = req.body as {
+    const { adminEmail, targetUid, imageType = "avatar", novelId } = req.body as {
       adminEmail?: string;
       targetUid: string;
       imageType?: ModeratedImageType;
       novelId?: string;
-      reason?: string;
     };
 
     if (!isAdminEmail(adminEmail)) {
@@ -128,29 +174,18 @@ router.post("/admin/moderate-user-image", async (req, res) => {
       await syncBlackAvatarAcrossUserContent(resolvedUid);
     }
 
-    const uRows = resolvedUid
-      ? await db
-          .select({ displayName: usersTable.displayName, username: usersTable.username })
-          .from(usersTable)
-          .where(eq(usersTable.uid, resolvedUid))
-          .limit(1)
-      : [];
-
-    await sendModerationNotices({
+    await sendClientRemovalNotice({
       userUid: resolvedUid,
-      displayName: uRows[0]?.displayName || "مستخدم",
-      username: uRows[0]?.username || "user",
       imageType,
       novelId,
       novelTitle,
-      reason: reason || "قرار إداري: مخالفة ضوابط الشريعة الإسلامية والآداب",
     });
 
     res.json({
       success: true,
       replacementUrl: BLACK_REPLACEMENT_IMAGE,
       moderationNotice: USER_MODERATION_REMOVAL_MESSAGE,
-      message: "تم استبدال الصورة المخالفة بصورة سوداء وإرسال رسالة التنبيه للعميل بنجاح.",
+      message: "تم استبدال الصورة بصورة سوداء وإرسال رسالة التنبيه للعميل بنجاح.",
     });
   } catch (e: any) {
     req.log.error(e);
@@ -160,9 +195,8 @@ router.post("/admin/moderate-user-image", async (req, res) => {
 
 /**
  * POST /admin/scan-all-images
- * Scans all existing user avatars, banners, and novel covers across the platform.
- * Automatically replaces any violating image with BLACK_REPLACEMENT_IMAGE
- * and sends the removal notification to each offending user.
+ * Scans all existing user avatars, banners, and novel covers across the platform
+ * and queues any suspicious images for Admin Approval (NEVER changes anything automatically).
  */
 router.post("/admin/scan-all-images", async (req, res) => {
   try {
@@ -192,94 +226,56 @@ router.post("/admin/scan-all-images", async (req, res) => {
 
     let scannedImages = 0;
     let aiVerifiedCount = 0;
-    const replacements: Array<{
-      uid: string;
-      displayName: string;
-      username?: string | null;
-      imageType: ModeratedImageType;
-      novelTitle?: string;
-      reason?: string;
-    }> = [];
+    let flaggedCount = 0;
 
     for (const user of allUsers) {
       if (user.photoURL && !isBlackReplacementImage(user.photoURL) && user.photoURL.trim().length >= 20) {
         scannedImages++;
-        const check = await inspectImageForViolation(user.photoURL, extraApiKey);
+        const check = await queueImageForAdminApproval({
+          userUid: user.uid,
+          displayName: user.displayName,
+          username: user.username || undefined,
+          imageUrl: user.photoURL,
+          imageType: "avatar",
+          extraApiKey,
+        });
         if (check.checked) aiVerifiedCount++;
-        if (check.isProhibited) {
-          await syncBlackAvatarAcrossUserContent(user.uid);
-          await sendModerationNotices({
-            userUid: user.uid,
-            displayName: user.displayName,
-            username: user.username || undefined,
-            imageType: "avatar",
-            reason: check.reason,
-          });
-          replacements.push({
-            uid: user.uid,
-            displayName: user.displayName,
-            username: user.username,
-            imageType: "avatar",
-            reason: check.reason,
-          });
-        }
+        if (check.isFlagged) flaggedCount++;
       }
 
       if (user.bannerURL && !isBlackReplacementImage(user.bannerURL) && user.bannerURL.trim().length >= 20) {
         scannedImages++;
-        const check = await inspectImageForViolation(user.bannerURL, extraApiKey);
+        const check = await queueImageForAdminApproval({
+          userUid: user.uid,
+          displayName: user.displayName,
+          username: user.username || undefined,
+          imageUrl: user.bannerURL,
+          imageType: "banner",
+          extraApiKey,
+        });
         if (check.checked) aiVerifiedCount++;
-        if (check.isProhibited) {
-          await db
-            .update(usersTable)
-            .set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
-            .where(eq(usersTable.uid, user.uid));
-          await sendModerationNotices({
-            userUid: user.uid,
-            displayName: user.displayName,
-            username: user.username || undefined,
-            imageType: "banner",
-            reason: check.reason,
-          });
-          replacements.push({
-            uid: user.uid,
-            displayName: user.displayName,
-            username: user.username,
-            imageType: "banner",
-            reason: check.reason,
-          });
-        }
+        if (check.isFlagged) flaggedCount++;
       }
     }
 
     for (const novel of allNovels) {
       if (novel.coverImage && !isBlackReplacementImage(novel.coverImage) && novel.coverImage.trim().length >= 20) {
         scannedImages++;
-        const check = await inspectImageForViolation(novel.coverImage, extraApiKey);
+        const check = await queueImageForAdminApproval({
+          userUid: novel.authorUid,
+          displayName: novel.authorName || "كاتب",
+          imageUrl: novel.coverImage,
+          imageType: "novel_cover",
+          novelId: novel.id,
+          novelTitle: novel.title,
+          extraApiKey,
+        });
         if (check.checked) aiVerifiedCount++;
-        if (check.isProhibited) {
-          await db
-            .update(novelsTable)
-            .set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
-            .where(eq(novelsTable.id, novel.id));
-          await sendModerationNotices({
-            userUid: novel.authorUid,
-            displayName: novel.authorName || "كاتب",
-            imageType: "novel_cover",
-            novelId: novel.id,
-            novelTitle: novel.title,
-            reason: check.reason,
-          });
-          replacements.push({
-            uid: novel.authorUid,
-            displayName: novel.authorName || "كاتب",
-            imageType: "novel_cover",
-            novelTitle: novel.title,
-            reason: check.reason,
-          });
-        }
+        if (check.isFlagged) flaggedCount++;
       }
     }
+
+    const pendingRequests = await listModerationRequests();
 
     res.json({
       success: true,
@@ -287,14 +283,12 @@ router.post("/admin/scan-all-images", async (req, res) => {
       scannedNovels: allNovels.length,
       scannedImages,
       aiVerifiedCount,
-      replacedCount: replacements.length,
-      replacements,
+      flaggedCount,
+      pendingRequests,
       message:
-        replacements.length > 0
-          ? `تم فحص ${scannedImages} صورة (تحليل ذكي: ${aiVerifiedCount})، واستبدال ${replacements.length} صورة مخالفة بصورة سوداء وإشعار أصحابها.`
-          : aiVerifiedCount === 0 && scannedImages > 0
-            ? `تعذر تحليل الصور بالذكاء الاصطناعي (يرجى التحقق من صلاحية مفتاح Gemini الخاص بك في الإعدادات).`
-            : `تم فحص ${scannedImages} صورة بنجاح (${aiVerifiedCount} صورة تم فحصها بالذكاء الاصطناعي)، وجميعها ملتزمة.`,
+        pendingRequests.length > 0
+          ? `تم فحص ${scannedImages} صورة — يوجد ${pendingRequests.length} صورة بانتظار قرارك (موافقة أو رفض) أدناه.`
+          : `تم فحص ${scannedImages} صورة بنجاح (${aiVerifiedCount} بالذكاء الاصطناعي)، ولا توجد صور معلّقة للمراجعة.`,
     });
   } catch (e: any) {
     req.log.error(e);

@@ -1,12 +1,8 @@
 import {
-  enforceImageModeration,
-  isBlackReplacementImage,
+  queueImageForAdminApproval,
   isImageAlreadyVerifiedClean,
-  syncBlackAvatarAcrossUserContent,
   saveServerModerationKey,
   triggerBackgroundModerationSweep,
-  BLACK_REPLACEMENT_IMAGE,
-  USER_MODERATION_REMOVAL_MESSAGE,
 } from '../lib/imageModeration';
 import { Router } from 'express';
 import { db } from '@workspace/db';
@@ -20,7 +16,7 @@ import {
   likesTable,
   notificationsTable,
 } from '@workspace/db/schema';
-import { eq, ilike, or, desc, sql } from 'drizzle-orm';
+import { eq, ilike, or, sql } from 'drizzle-orm';
 
 const router = Router();
 
@@ -41,47 +37,28 @@ const sanitizeUser = (user: any) => {
   };
 };
 
-async function moderateUserRecordIfNeeded(user: any, extraApiKey?: string) {
-  if (!user) return { user, moderationNotice: undefined as string | undefined };
-  let updatedUser = { ...user };
-  let moderationNotice: string | undefined;
-
-  if (updatedUser.photoURL && !isImageAlreadyVerifiedClean(updatedUser.photoURL)) {
-    const modRes = await enforceImageModeration({
-      userUid: updatedUser.uid,
-      displayName: updatedUser.displayName,
-      username: updatedUser.username,
-      imageUrl: updatedUser.photoURL,
+function queueUserImagesForReviewInBackground(user: any, extraApiKey?: string) {
+  if (!user) return;
+  if (user.photoURL && !isImageAlreadyVerifiedClean(user.photoURL)) {
+    void queueImageForAdminApproval({
+      userUid: user.uid,
+      displayName: user.displayName,
+      username: user.username,
+      imageUrl: user.photoURL,
       imageType: 'avatar',
       extraApiKey,
     });
-    if (modRes.isProhibited) {
-      updatedUser.photoURL = BLACK_REPLACEMENT_IMAGE;
-      await syncBlackAvatarAcrossUserContent(updatedUser.uid);
-      moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
-    }
   }
-
-  if (updatedUser.bannerURL && !isImageAlreadyVerifiedClean(updatedUser.bannerURL)) {
-    const modRes = await enforceImageModeration({
-      userUid: updatedUser.uid,
-      displayName: updatedUser.displayName,
-      username: updatedUser.username,
-      imageUrl: updatedUser.bannerURL,
+  if (user.bannerURL && !isImageAlreadyVerifiedClean(user.bannerURL)) {
+    void queueImageForAdminApproval({
+      userUid: user.uid,
+      displayName: user.displayName,
+      username: user.username,
+      imageUrl: user.bannerURL,
       imageType: 'banner',
       extraApiKey,
     });
-    if (modRes.isProhibited) {
-      updatedUser.bannerURL = BLACK_REPLACEMENT_IMAGE;
-      await db
-        .update(usersTable)
-        .set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
-        .where(eq(usersTable.uid, updatedUser.uid));
-      moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
-    }
   }
-
-  return { user: updatedUser, moderationNotice };
 }
 
 router.get('/users', async (req, res) => {
@@ -118,8 +95,8 @@ router.get('/users/by-username/:username', async (req, res) => {
       .where(ilike(usersTable.username!, username.trim().toLowerCase()))
       .limit(1);
     if (!rows.length) return res.status(404).json({ error: 'User not found' });
-    const { user: moderatedUser } = await moderateUserRecordIfNeeded(rows[0], extraApiKey);
-    res.json(sanitizeUser(moderatedUser));
+    queueUserImagesForReviewInBackground(rows[0], extraApiKey);
+    res.json(sanitizeUser(rows[0]));
   } catch (e: any) {
     req.log.error(e);
     res.status(500).json({ error: e.message });
@@ -130,15 +107,12 @@ router.get('/users/:uid', async (req, res) => {
   try {
     const { uid } = req.params;
     const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
-    // Try exact UID first
     let rows = await db.select().from(usersTable).where(eq(usersTable.uid, uid)).limit(1);
 
-    // Fallback try by username
     if (!rows.length) {
       rows = await db.select().from(usersTable).where(ilike(usersTable.username!, uid.toLowerCase())).limit(1);
     }
 
-    // Fallback try by email
     if (!rows.length && uid.includes('@')) {
       rows = await db.select().from(usersTable).where(ilike(usersTable.email!, uid.toLowerCase())).limit(1);
     }
@@ -147,11 +121,8 @@ router.get('/users/:uid', async (req, res) => {
     if (isAdminEmail(rows[0].email) && extraApiKey) {
       await saveServerModerationKey(extraApiKey);
     }
-    const { user: moderatedUser, moderationNotice } = await moderateUserRecordIfNeeded(rows[0], extraApiKey);
-    res.json({
-      ...sanitizeUser(moderatedUser),
-      ...(moderationNotice ? { moderationNotice } : {}),
-    });
+    queueUserImagesForReviewInBackground(rows[0], extraApiKey);
+    res.json(sanitizeUser(rows[0]));
   } catch (e: any) {
     req.log.error(e);
     res.status(500).json({ error: e.message });
@@ -166,7 +137,6 @@ router.post('/users', async (req, res) => {
     if (isAdminEmail(data.email) && extraApiKey) {
       await saveServerModerationKey(extraApiKey);
     }
-    let moderationNotice: string | undefined;
 
     // 1. Check if user already exists by exact UID
     const existingByUid = await db.select().from(usersTable).where(eq(usersTable.uid, data.uid)).limit(1);
@@ -176,30 +146,15 @@ router.post('/users', async (req, res) => {
       if (data.displayName && (!existingByUid[0].displayName || existingByUid[0].displayName === 'كاتب مجهول')) {
         safeUpdate.displayName = data.displayName;
       }
-      if (data.photoURL && !existingByUid[0].photoURL) {
-        const modRes = await enforceImageModeration({
-          userUid: data.uid,
-          displayName: existingByUid[0].displayName || data.displayName,
-          username: existingByUid[0].username || data.username,
-          imageUrl: data.photoURL,
-          imageType: 'avatar',
-          extraApiKey,
-        });
-        safeUpdate.photoURL = modRes.finalUrl;
-        if (modRes.isProhibited) moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
-      }
+      if (data.photoURL && !existingByUid[0].photoURL) safeUpdate.photoURL = data.photoURL;
 
       const updated = await db
         .update(usersTable)
         .set(safeUpdate)
         .where(eq(usersTable.uid, data.uid))
         .returning();
-      const { user: moderatedUser, moderationNotice: existingNotice } = await moderateUserRecordIfNeeded(updated[0], extraApiKey);
-      const finalNotice = moderationNotice || existingNotice;
-      return res.json({
-        ...sanitizeUser(moderatedUser),
-        ...(finalNotice ? { moderationNotice: finalNotice } : {}),
-      });
+      queueUserImagesForReviewInBackground(updated[0], extraApiKey);
+      return res.json(sanitizeUser(updated[0]));
     }
 
     // 2. Check if user exists by EMAIL (e.g. seeded user logging in with same email but new Clerk UID)
@@ -214,7 +169,6 @@ router.post('/users', async (req, res) => {
         const oldUid = existingByEmail[0].uid;
         const newUid = data.uid;
 
-        // If old UID is different, re-link all child table references from oldUid -> newUid
         if (oldUid !== newUid) {
           try {
             await db.update(novelsTable).set({ authorUid: newUid }).where(eq(novelsTable.authorUid, oldUid));
@@ -235,28 +189,15 @@ router.post('/users', async (req, res) => {
           updatedAt: new Date(),
         };
         if (data.displayName) safeUpdate.displayName = data.displayName;
-        if (data.photoURL && !isBlackReplacementImage(existingByEmail[0].photoURL)) {
-          const modRes = await enforceImageModeration({
-            userUid: newUid,
-            displayName: data.displayName || existingByEmail[0].displayName,
-            username: existingByEmail[0].username || data.username,
-            imageUrl: data.photoURL,
-            imageType: 'avatar',
-            extraApiKey,
-          });
-          safeUpdate.photoURL = modRes.finalUrl;
-          if (modRes.isProhibited) moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
-        }
+        if (data.photoURL && !existingByEmail[0].photoURL) safeUpdate.photoURL = data.photoURL;
 
         const updated = await db
           .update(usersTable)
           .set(safeUpdate)
           .where(eq(usersTable.uid, oldUid))
           .returning();
-        return res.json({
-          ...sanitizeUser(updated[0]),
-          ...(moderationNotice ? { moderationNotice } : {}),
-        });
+        queueUserImagesForReviewInBackground(updated[0], extraApiKey);
+        return res.json(sanitizeUser(updated[0]));
       }
     }
 
@@ -277,32 +218,6 @@ router.post('/users', async (req, res) => {
     }
     data.username = targetUsername;
 
-    if (data.photoURL && !isBlackReplacementImage(data.photoURL)) {
-      const modRes = await enforceImageModeration({
-        userUid: data.uid,
-        displayName: data.displayName,
-        username: targetUsername,
-        imageUrl: data.photoURL,
-        imageType: 'avatar',
-        extraApiKey,
-      });
-      data.photoURL = modRes.finalUrl;
-      if (modRes.isProhibited) moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
-    }
-
-    if (data.bannerURL && !isBlackReplacementImage(data.bannerURL)) {
-      const modRes = await enforceImageModeration({
-        userUid: data.uid,
-        displayName: data.displayName,
-        username: targetUsername,
-        imageUrl: data.bannerURL,
-        imageType: 'banner',
-        extraApiKey,
-      });
-      data.bannerURL = modRes.finalUrl;
-      if (modRes.isProhibited) moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
-    }
-
     const inserted = await db.insert(usersTable).values({
       ...data,
       role: isAdminEmail(data.email) ? 'admin' : 'user',
@@ -310,10 +225,8 @@ router.post('/users', async (req, res) => {
       updatedAt: new Date(),
     }).returning();
 
-    res.status(201).json({
-      ...sanitizeUser(inserted[0]),
-      ...(moderationNotice ? { moderationNotice } : {}),
-    });
+    queueUserImagesForReviewInBackground(inserted[0], extraApiKey);
+    res.status(201).json(sanitizeUser(inserted[0]));
   } catch (e: any) {
     req.log.error(e);
     res.status(500).json({ error: e.message });
@@ -359,7 +272,6 @@ router.put('/users/:uid', async (req, res) => {
     const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
 
     // Strict Admin Authorization Check:
-    // If modifying another user's profile, require strictly that requester is ahmad.meshaal.2040@gmail.com
     if (currentUserId && currentUserId !== uid) {
       if (!isAdminEmail(adminEmail)) {
         return res.status(403).json({
@@ -397,7 +309,6 @@ router.put('/users/:uid', async (req, res) => {
         });
       }
 
-      // Check if another user already has this username
       const existingUser = await db
         .select()
         .from(usersTable)
@@ -413,58 +324,20 @@ router.put('/users/:uid', async (req, res) => {
       data.username = cleanUsername;
     }
 
-    // Enforce Sharia & Islamic morals moderation on avatar and banner images
-    let moderationNotice: string | undefined;
-    let avatarReplacedWithBlack = false;
-
-    if (typeof data.photoURL === 'string' && data.photoURL.trim() && !isBlackReplacementImage(data.photoURL)) {
-      const modRes = await enforceImageModeration({
-        userUid: uid,
-        displayName: data.displayName || existingTargetUser?.displayName || 'مستخدم',
-        username: data.username || existingTargetUser?.username || 'user',
-        imageUrl: data.photoURL,
-        imageType: 'avatar',
-        extraApiKey,
-      });
-      if (modRes.isProhibited) {
-        data.photoURL = BLACK_REPLACEMENT_IMAGE;
-        avatarReplacedWithBlack = true;
-        moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
-      }
-    } else if (data.photoURL === BLACK_REPLACEMENT_IMAGE) {
-      avatarReplacedWithBlack = true;
-    }
-
-    if (typeof data.bannerURL === 'string' && data.bannerURL.trim() && !isBlackReplacementImage(data.bannerURL)) {
-      const modRes = await enforceImageModeration({
-        userUid: uid,
-        displayName: data.displayName || existingTargetUser?.displayName || 'مستخدم',
-        username: data.username || existingTargetUser?.username || 'user',
-        imageUrl: data.bannerURL,
-        imageType: 'banner',
-        extraApiKey,
-      });
-      if (modRes.isProhibited) {
-        data.bannerURL = BLACK_REPLACEMENT_IMAGE;
-        moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
-      }
-    }
-
+    // Save changes directly without blocking — any flagged image is sent to the Admin approval queue ONLY!
     const rows = await db.update(usersTable)
       .set({ ...data, updatedAt: new Date() })
       .where(eq(usersTable.uid, uid))
       .returning();
     if (!rows.length) return res.status(404).json({ error: 'User not found' });
 
-    if (avatarReplacedWithBlack) {
-      await db.update(novelsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where(eq(novelsTable.authorUid, uid)).catch(() => {});
-      await db.update(commentsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where(eq(commentsTable.authorUid, uid)).catch(() => {});
+    // Queue for Admin inspection in background (unless Admin themselves just edited another user's photo)
+    const isAdminSelfEditingAnother = isAdminEmail(adminEmail) && currentUserId && currentUserId !== uid;
+    if (!isAdminSelfEditingAnother) {
+      queueUserImagesForReviewInBackground(rows[0], extraApiKey);
     }
 
-    res.json({
-      ...sanitizeUser(rows[0]),
-      ...(moderationNotice ? { moderationNotice } : {}),
-    });
+    res.json(sanitizeUser(rows[0]));
   } catch (e: any) {
     req.log.error(e);
     if (e.code === '23505' || e.message?.includes('users_username_unique')) {
@@ -497,4 +370,3 @@ router.get('/users/:uid/stats', async (req, res) => {
 });
 
 export default router;
-

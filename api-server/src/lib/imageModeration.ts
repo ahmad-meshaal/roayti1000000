@@ -9,13 +9,13 @@ import {
 import { or, ilike, eq, sql } from "drizzle-orm";
 
 /**
- * Pure solid #000000 black 64x64 PNG data URI used to replace prohibited images.
+ * Pure solid #000000 black 64x64 PNG data URI used ONLY when admin approves removing a prohibited image.
  */
 export const BLACK_REPLACEMENT_IMAGE =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAIklEQVR4nO3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAA8G4wQAABiwCo9wAAAABJRU5ErkJggg==";
 
 /**
- * Exact message sent to the user when their violating image is removed & replaced.
+ * Exact message sent to the user ONLY after the admin approves removing their image.
  */
 export const USER_MODERATION_REMOVAL_MESSAGE =
   "لقد ازلنا صورتك لما تتضمنه من الاشياء التي تخالف الشريعة الأسلامية والاداب يمكنك تغييرها مرة أخرى";
@@ -27,6 +27,7 @@ const verifiedCleanImageHashes = new Set<string>();
 const MAX_CACHE_SIZE = 3000;
 let cachedDbModerationKey: string | null = null;
 let settingsTableReady = false;
+let requestsTableReady = false;
 let backgroundSweepRunning = false;
 
 function cleanApiKey(k?: string | null): string {
@@ -48,9 +49,35 @@ async function ensureSettingsTable() {
   }
 }
 
+async function ensureRequestsTable() {
+  if (requestsTableReady) return;
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS image_moderation_requests (
+        id TEXT PRIMARY KEY,
+        user_uid TEXT NOT NULL,
+        display_name TEXT DEFAULT '',
+        username TEXT DEFAULT '',
+        image_type TEXT NOT NULL DEFAULT 'avatar',
+        novel_id TEXT,
+        novel_title TEXT,
+        image_url TEXT NOT NULL,
+        image_hash TEXT NOT NULL,
+        reason TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TIMESTAMP DEFAULT NOW(),
+        resolved_at TIMESTAMP
+      )
+    `);
+    requestsTableReady = true;
+  } catch (err) {
+    console.warn("[Moderation] Could not ensure image_moderation_requests table:", err);
+  }
+}
+
 /**
  * Persists a Gemini API key on the server (in system_settings) so image moderation
- * runs automatically for every user across all browsers and devices.
+ * runs for every user across all browsers and devices.
  */
 export async function saveServerModerationKey(apiKey: string): Promise<boolean> {
   const cleaned = cleanApiKey(apiKey);
@@ -168,6 +195,11 @@ export async function inspectImageForViolation(
       return { checked: false, isProhibited: false };
     }
 
+    const urlHash = hashImageInput(trimmedUrl);
+    if (verifiedCleanImageHashes.has(urlHash)) {
+      return { checked: true, isProhibited: false };
+    }
+
     // Secondary explicit URL/filename heuristic check (works even without API key)
     const lowerUrl = trimmedUrl.toLowerCase();
     const suspiciousKeywords = [
@@ -193,11 +225,6 @@ export async function inspectImageForViolation(
         isProhibited: true,
         reason: "تم رصد دلالات غير محتشمة أو مخالفة للآداب في مسار الصورة",
       };
-    }
-
-    const urlHash = hashImageInput(trimmedUrl);
-    if (verifiedCleanImageHashes.has(urlHash)) {
-      return { checked: true, isProhibited: false };
     }
 
     let base64Data = "";
@@ -336,7 +363,7 @@ export async function inspectImageForViolation(
               return {
                 checked: true,
                 isProhibited: true,
-                reason: "تم رفض الصورة لتضمنها محتوى يخالف الآداب والحياء",
+                reason: "تم رصد محتوى غير محتشم أو خادش للحياء",
               };
             }
             console.warn(`[Moderation] REST model ${currentModel} error:`, errMsg);
@@ -354,7 +381,7 @@ export async function inspectImageForViolation(
             return {
               checked: true,
               isProhibited: true,
-              reason: "تم رفض الصورة لاحتوائها على محتوى غير محتشم أو خادش للحياء",
+              reason: "تم رصد محتوى غير محتشم أو خادش للحياء",
             };
           }
 
@@ -402,26 +429,20 @@ export async function inspectImageForViolation(
 }
 
 /**
- * Sends the official removal notification to the client/user
- * AND logs a moderation alert to the exclusive admin (ahmad.meshaal.2040@gmail.com).
+ * Sends the removal notification ONLY to the user after admin approval (or direct admin action).
  */
-export async function sendModerationNotices({
+export async function sendClientRemovalNotice({
   userUid,
-  displayName,
-  username,
   imageType,
   novelId,
   novelTitle,
-  reason,
 }: {
   userUid: string;
-  displayName?: string;
-  username?: string;
   imageType: ModeratedImageType;
   novelId?: string;
   novelTitle?: string;
-  reason?: string;
 }) {
+  if (!userUid) return;
   try {
     const userTitle =
       imageType === "novel_cover"
@@ -430,79 +451,32 @@ export async function sendModerationNotices({
           ? "⚠️ تنبيه رقابي: تم إزالة صورة الغلاف (البانر)"
           : "⚠️ تنبيه رقابي: تم إزالة صورتك الشخصية";
 
-    // 1. Notify the offending client with the exact required message
-    if (userUid) {
-      await db
-        .insert(notificationsTable)
-        .values({
-          uid: userUid,
-          title: userTitle,
-          body: USER_MODERATION_REMOVAL_MESSAGE,
-          type: "moderation_notice",
-          actorUid: "system",
-          actorName: "الرقابة الشرعية والأدبية - روايتي",
-          actorPhoto: BLACK_REPLACEMENT_IMAGE,
-          novelId: novelId || null,
-          novelTitle: novelTitle || null,
-          read: false,
-          createdAt: new Date(),
-        })
-        .catch((err: any) => console.warn("[Moderation] Error sending user notice:", err));
-    }
-
-    // 2. Notify exclusively the admin (ahmad.meshaal.2040@gmail.com)
-    const adminUsers = await db
-      .select({ uid: usersTable.uid, email: usersTable.email })
-      .from(usersTable)
-      .where(
-        or(
-          ilike(usersTable.email, "%ahmad.meshaal.2040%"),
-          ilike(usersTable.email, "%ahnad.meshaal.2040%")
-        )
-      );
-
-    const typeLabel =
-      imageType === "novel_cover"
-        ? `غلاف الرواية «${novelTitle || ""}»`
-        : imageType === "banner"
-          ? "صورة الغلاف / البانر"
-          : "الصورة الشخصية (الأفاتار)";
-
-    const adminTitle = `🛡️ إجراء رقابي تلقائي: استبدال صورة مخالفة بحساب @${username || "user"}`;
-    const adminBody = `رصد النظام صورة مخالفة للشريعة والآداب في ${typeLabel} لدى «${displayName || "مستخدم"}» (@${username || "user"}) [UID: ${userUid}]. تم استبدالها تلقائياً بصورة سوداء وإرسال تنبيه للمستخدم.${reason ? ` السبب: ${reason}` : ""}`;
-
-    for (const admin of adminUsers) {
-      if (admin.uid === userUid) continue;
-      await db
-        .insert(notificationsTable)
-        .values({
-          uid: admin.uid,
-          title: adminTitle,
-          body: adminBody,
-          type: "admin_moderation_alert",
-          actorUid: userUid,
-          actorName: displayName || "مستخدم",
-          actorPhoto: BLACK_REPLACEMENT_IMAGE,
-          novelId: novelId || null,
-          novelTitle: novelTitle || null,
-          read: false,
-          createdAt: new Date(),
-        })
-        .catch((err: any) => console.warn("[Moderation] Error inserting admin alert:", err));
-    }
+    await db
+      .insert(notificationsTable)
+      .values({
+        uid: userUid,
+        title: userTitle,
+        body: USER_MODERATION_REMOVAL_MESSAGE,
+        type: "moderation_notice",
+        actorUid: "system",
+        actorName: "الرقابة الشرعية والأدبية - روايتي",
+        actorPhoto: BLACK_REPLACEMENT_IMAGE,
+        novelId: novelId || null,
+        novelTitle: novelTitle || null,
+        read: false,
+        createdAt: new Date(),
+      })
+      .catch((err: any) => console.warn("[Moderation] Error sending user notice:", err));
   } catch (err) {
-    console.warn("[Moderation] sendModerationNotices failed:", err);
+    console.warn("[Moderation] sendClientRemovalNotice failed:", err);
   }
 }
 
 /**
- * Full moderation pipeline:
- * Checks an image, and if prohibited:
- * 1) Returns BLACK_REPLACEMENT_IMAGE as finalUrl
- * 2) Sends the exact Arabic removal notice to the user
- * 3) Alerts the admin
+ * Sends a pending moderation review request to the Admin (ahmad.meshaal.2040@gmail.com).
+ * NEVER blocks or modifies the image automatically — waits for Admin's Approve or Reject decision.
  */
-export async function enforceImageModeration({
+export async function queueImageForAdminApproval({
   userUid,
   displayName,
   username,
@@ -520,37 +494,212 @@ export async function enforceImageModeration({
   novelId?: string;
   novelTitle?: string;
   extraApiKey?: string;
-}): Promise<{ checked: boolean; isProhibited: boolean; finalUrl: string; reason?: string; noKey?: boolean }> {
-  const inspection = await inspectImageForViolation(imageUrl, extraApiKey);
+}): Promise<{ checked: boolean; isFlagged: boolean; requestCreated?: boolean; reason?: string }> {
+  try {
+    if (!imageUrl || isImageAlreadyVerifiedClean(imageUrl)) {
+      return { checked: false, isFlagged: false };
+    }
 
-  if (inspection.isProhibited) {
+    const trimmedUrl = imageUrl.trim();
+    const imageHash = hashImageInput(trimmedUrl);
+
+    await ensureRequestsTable();
+
+    // Check if this exact image for this user/type was already rejected by admin (approved as safe) or already pending
+    const existingRes: any = await db
+      .execute(
+        sql`SELECT id, status FROM image_moderation_requests WHERE user_uid = ${userUid || ""} AND image_type = ${imageType} AND image_hash = ${imageHash} LIMIT 1`
+      )
+      .catch(() => null);
+
+    const existingRow = existingRes?.rows?.[0];
+    if (existingRow) {
+      if (existingRow.status === "rejected_keep") {
+        // Admin explicitly rejected changing this image -> treat as clean
+        markImageCleanInCache(imageHash);
+        return { checked: true, isFlagged: false };
+      }
+      if (existingRow.status === "pending") {
+        // Already queued and awaiting admin decision — don't spam duplicate notification
+        return { checked: true, isFlagged: true, requestCreated: false };
+      }
+    }
+
+    const inspection = await inspectImageForViolation(trimmedUrl, extraApiKey);
+    if (!inspection.isProhibited) {
+      return { checked: inspection.checked, isFlagged: false };
+    }
+
+    // Check again in case a parallel call inserted it
+    const doubleCheck: any = await db
+      .execute(
+        sql`SELECT id FROM image_moderation_requests WHERE user_uid = ${userUid || ""} AND image_type = ${imageType} AND image_hash = ${imageHash} AND status = 'pending' LIMIT 1`
+      )
+      .catch(() => null);
+    if (doubleCheck?.rows?.length) {
+      return { checked: true, isFlagged: true, requestCreated: false, reason: inspection.reason };
+    }
+
+    const requestId = crypto.randomUUID();
+    await db.execute(sql`
+      INSERT INTO image_moderation_requests
+        (id, user_uid, display_name, username, image_type, novel_id, novel_title, image_url, image_hash, reason, status, created_at)
+      VALUES
+        (${requestId}, ${userUid || ""}, ${displayName || "مستخدم"}, ${username || "user"}, ${imageType}, ${novelId || null}, ${novelTitle || null}, ${trimmedUrl}, ${imageHash}, ${inspection.reason || "مشتبه بمخالفتها للضوابط الشرعية والآداب"}, 'pending', NOW())
+    `);
+
+    // Notify exclusively the admin (ahmad.meshaal.2040@gmail.com) so they can Approve or Reject
+    const adminUsers = await db
+      .select({ uid: usersTable.uid, email: usersTable.email })
+      .from(usersTable)
+      .where(
+        or(
+          ilike(usersTable.email, "%ahmad.meshaal.2040%"),
+          ilike(usersTable.email, "%ahnad.meshaal.2040%")
+        )
+      );
+
+    const typeLabel =
+      imageType === "novel_cover"
+        ? `غلاف الرواية «${novelTitle || ""}»`
+        : imageType === "banner"
+          ? "صورة الغلاف / البانر"
+          : "الصورة الشخصية";
+
+    const adminTitle = `🛡️ طلب موافقة إدارية: مراجعة صورة @${username || "user"}`;
+    const adminBody = `يرجى مراجعة ${typeLabel} لحساب «${displayName || "مستخدم"}» (@${username || "user"}). افتح لوحة التحكم في الإعدادات للموافقة على تغييرها بصورة سوداء أو الرفض.${inspection.reason ? ` (${inspection.reason})` : ""}`;
+
+    for (const admin of adminUsers) {
+      await db
+        .insert(notificationsTable)
+        .values({
+          uid: admin.uid,
+          title: adminTitle,
+          body: adminBody,
+          type: "admin_moderation_alert",
+          actorUid: userUid,
+          actorName: displayName || "مستخدم",
+          actorPhoto: trimmedUrl,
+          novelId: novelId || null,
+          novelTitle: novelTitle || null,
+          read: false,
+          createdAt: new Date(),
+        })
+        .catch((err: any) => console.warn("[Moderation] Error inserting admin alert:", err));
+    }
+
     console.log(
-      `[Content Moderation] Replaced prohibited ${imageType} for user ${userUid} (@${username || "user"}): ${inspection.reason || ""}`
+      `[Moderation Queue] Flagged ${imageType} for user ${userUid} (@${username || "user"}) -> waiting for admin approval (${requestId})`
     );
-    await sendModerationNotices({
-      userUid,
-      displayName,
-      username,
-      imageType,
-      novelId,
-      novelTitle,
-      reason: inspection.reason,
-    });
 
     return {
       checked: true,
-      isProhibited: true,
-      finalUrl: BLACK_REPLACEMENT_IMAGE,
+      isFlagged: true,
+      requestCreated: true,
       reason: inspection.reason,
     };
+  } catch (err) {
+    console.warn("[Moderation] queueImageForAdminApproval failed:", err);
+    return { checked: false, isFlagged: false };
+  }
+}
+
+/**
+ * Retrieves pending moderation requests for the admin review queue.
+ */
+export async function listModerationRequests() {
+  await ensureRequestsTable();
+  const res: any = await db.execute(
+    sql`SELECT id, user_uid, display_name, username, image_type, novel_id, novel_title, image_url, image_hash, reason, status, created_at, resolved_at FROM image_moderation_requests WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100`
+  );
+  return (res?.rows || []).map((r: any) => ({
+    id: r.id,
+    userUid: r.user_uid,
+    displayName: r.display_name,
+    username: r.username,
+    imageType: r.image_type as ModeratedImageType,
+    novelId: r.novel_id,
+    novelTitle: r.novel_title,
+    imageUrl: r.image_url,
+    reason: r.reason,
+    status: r.status,
+    createdAt: r.created_at,
+  }));
+}
+
+/**
+ * Applies the Admin's explicit decision on a pending moderation request:
+ * - 'approve': Replaces the image with BLACK_REPLACEMENT_IMAGE and sends the removal message to the client.
+ * - 'reject': Keeps the image untouched and marks its hash as approved so it won't trigger again.
+ */
+export async function decideModerationRequest({
+  requestId,
+  decision,
+}: {
+  requestId: string;
+  decision: "approve" | "reject";
+}) {
+  await ensureRequestsTable();
+  const res: any = await db.execute(
+    sql`SELECT id, user_uid, display_name, username, image_type, novel_id, novel_title, image_url, image_hash, status FROM image_moderation_requests WHERE id = ${requestId} LIMIT 1`
+  );
+  const reqRow = res?.rows?.[0];
+  if (!reqRow) {
+    throw new Error("طلب المراجعة غير موجود");
   }
 
-  return {
-    checked: inspection.checked,
-    isProhibited: false,
-    finalUrl: imageUrl,
-    noKey: inspection.noKey,
-  };
+  if (decision === "approve") {
+    const userUid = reqRow.user_uid as string;
+    const imageType = reqRow.image_type as ModeratedImageType;
+    const novelId = reqRow.novel_id as string | undefined;
+    const novelTitle = reqRow.novel_title as string | undefined;
+
+    if (imageType === "novel_cover" && novelId) {
+      await db
+        .update(novelsTable)
+        .set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
+        .where(eq(novelsTable.id, novelId));
+    } else if (imageType === "banner" && userUid) {
+      await db
+        .update(usersTable)
+        .set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
+        .where(eq(usersTable.uid, userUid));
+    } else if (userUid) {
+      await syncBlackAvatarAcrossUserContent(userUid);
+    }
+
+    await sendClientRemovalNotice({
+      userUid,
+      imageType,
+      novelId,
+      novelTitle,
+    });
+
+    await db.execute(
+      sql`UPDATE image_moderation_requests SET status = 'approved_blackout', resolved_at = NOW() WHERE id = ${requestId}`
+    );
+
+    return {
+      success: true,
+      decision: "approve",
+      replacementUrl: BLACK_REPLACEMENT_IMAGE,
+      message: "تمت الموافقة: جرى تغيير الصورة إلى سوداء وإرسال رسالة التنبيه للعميل بنجاح.",
+    };
+  } else {
+    // Reject change -> keep image intact and whitelist this hash
+    if (reqRow.image_hash) {
+      markImageCleanInCache(reqRow.image_hash);
+    }
+    await db.execute(
+      sql`UPDATE image_moderation_requests SET status = 'rejected_keep', resolved_at = NOW() WHERE id = ${requestId}`
+    );
+
+    return {
+      success: true,
+      decision: "reject",
+      message: "تم الرفض: تم الإبقاء على صورة العميل كما هي وعدم تغييرها.",
+    };
+  }
 }
 
 /**
@@ -576,8 +725,8 @@ export async function syncBlackAvatarAcrossUserContent(userUid: string) {
 }
 
 /**
- * Triggers a non-blocking background sweep over existing unverified users and novels
- * so legacy prohibited images are automatically detected, turned black, and notified.
+ * Non-blocking background sweep: ONLY flags suspicious existing images into the Admin approval queue.
+ * Never modifies or blocks anything without admin approval.
  */
 export function triggerBackgroundModerationSweep(extraApiKey?: string) {
   if (backgroundSweepRunning) return;
@@ -593,54 +742,39 @@ export function triggerBackgroundModerationSweep(extraApiKey?: string) {
       const users = await db.select().from(usersTable).limit(200);
       for (const user of users) {
         if (user.photoURL && !isImageAlreadyVerifiedClean(user.photoURL)) {
-          const check = await inspectImageForViolation(user.photoURL, extraApiKey);
-          if (check.isProhibited) {
-            await syncBlackAvatarAcrossUserContent(user.uid);
-            await sendModerationNotices({
-              userUid: user.uid,
-              displayName: user.displayName,
-              username: user.username || undefined,
-              imageType: "avatar",
-              reason: check.reason,
-            });
-          }
+          await queueImageForAdminApproval({
+            userUid: user.uid,
+            displayName: user.displayName,
+            username: user.username || undefined,
+            imageUrl: user.photoURL,
+            imageType: "avatar",
+            extraApiKey,
+          });
         }
         if (user.bannerURL && !isImageAlreadyVerifiedClean(user.bannerURL)) {
-          const check = await inspectImageForViolation(user.bannerURL, extraApiKey);
-          if (check.isProhibited) {
-            await db
-              .update(usersTable)
-              .set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
-              .where(eq(usersTable.uid, user.uid));
-            await sendModerationNotices({
-              userUid: user.uid,
-              displayName: user.displayName,
-              username: user.username || undefined,
-              imageType: "banner",
-              reason: check.reason,
-            });
-          }
+          await queueImageForAdminApproval({
+            userUid: user.uid,
+            displayName: user.displayName,
+            username: user.username || undefined,
+            imageUrl: user.bannerURL,
+            imageType: "banner",
+            extraApiKey,
+          });
         }
       }
 
       const novels = await db.select().from(novelsTable).limit(200);
       for (const novel of novels) {
         if (novel.coverImage && !isImageAlreadyVerifiedClean(novel.coverImage)) {
-          const check = await inspectImageForViolation(novel.coverImage, extraApiKey);
-          if (check.isProhibited) {
-            await db
-              .update(novelsTable)
-              .set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
-              .where(eq(novelsTable.id, novel.id));
-            await sendModerationNotices({
-              userUid: novel.authorUid,
-              displayName: novel.authorName || "كاتب",
-              imageType: "novel_cover",
-              novelId: novel.id,
-              novelTitle: novel.title,
-              reason: check.reason,
-            });
-          }
+          await queueImageForAdminApproval({
+            userUid: novel.authorUid,
+            displayName: novel.authorName || "كاتب",
+            imageUrl: novel.coverImage,
+            imageType: "novel_cover",
+            novelId: novel.id,
+            novelTitle: novel.title,
+            extraApiKey,
+          });
         }
       }
     } catch (err) {
@@ -649,18 +783,4 @@ export function triggerBackgroundModerationSweep(extraApiKey?: string) {
       backgroundSweepRunning = false;
     }
   })();
-}
-
-/**
- * Backward-compatible helper alias.
- */
-export async function checkImageForTabarrujAndNotifyAdmin(params: {
-  userUid: string;
-  displayName: string;
-  username?: string;
-  imageUrl: string;
-  imageType?: "avatar" | "banner";
-}): Promise<{ checked: boolean; isTabarruj?: boolean }> {
-  const res = await enforceImageModeration(params);
-  return { checked: res.checked, isTabarruj: res.isProhibited };
 }

@@ -5942,21 +5942,47 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
   const [adminPhotoUploading, setAdminPhotoUploading] = useState(false);
   const adminFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Admin full platform image moderation scan state
+  // Admin moderation review queue & scan state
   const [scanningAllImages, setScanningAllImages] = useState(false);
   const [scanAllResult, setScanAllResult] = useState<{
     scannedUsers: number;
     scannedNovels: number;
     scannedImages: number;
-    replacedCount: number;
+    flaggedCount?: number;
     message: string;
-    replacements?: Array<{ uid: string; displayName: string; username?: string; imageType: string; novelTitle?: string; reason?: string }>;
   } | null>(null);
   const [serverModStatus, setServerModStatus] = useState<{ hasKey: boolean; source: string } | null>(null);
+  const [pendingModRequests, setPendingModRequests] = useState<Array<{
+    id: string;
+    userUid: string;
+    displayName: string;
+    username: string;
+    imageType: 'avatar' | 'banner' | 'novel_cover';
+    novelId?: string;
+    novelTitle?: string;
+    imageUrl: string;
+    reason?: string;
+    createdAt?: string;
+  }>>([]);
+  const [loadingModRequests, setLoadingModRequests] = useState(false);
+  const [decidingReqId, setDecidingReqId] = useState<string | null>(null);
+
+  const loadPendingModRequests = async () => {
+    if (!isAdmin) return;
+    setLoadingModRequests(true);
+    try {
+      const list = await api.getModerationRequests(effectiveEmail || 'ahmad.meshaal.2040@gmail.com');
+      setPendingModRequests(Array.isArray(list) ? list : []);
+    } catch (_) {
+    } finally {
+      setLoadingModRequests(false);
+    }
+  };
 
   useEffect(() => {
     if (!isAdmin) return;
     api.getModerationStatus().then(setServerModStatus).catch(() => {});
+    loadPendingModRequests();
   }, [isAdmin]);
 
   useEffect(() => {
@@ -6153,11 +6179,36 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
     try {
       const res = await api.adminScanAllImages(effectiveEmail || 'ahmad.meshaal.2040@gmail.com');
       setScanAllResult(res);
-      showToast(res?.message || 'اكتمل فحص الصور بنجاح', 'success');
+      if (Array.isArray(res?.pendingRequests)) {
+        setPendingModRequests(res.pendingRequests);
+      } else {
+        await loadPendingModRequests();
+      }
+      showToast(res?.message || 'اكتمل الفحص وإرسال النتائج للمراجعة', 'success');
     } catch (err: any) {
       showToast('فشل فحص الصور: ' + (err?.message || 'خطأ'), 'error');
     } finally {
       setScanningAllImages(false);
+    }
+  };
+
+  const handleDecideModRequest = async (requestId: string, decision: 'approve' | 'reject') => {
+    setDecidingReqId(requestId);
+    try {
+      const res = await api.decideModerationRequest(
+        requestId,
+        effectiveEmail || 'ahmad.meshaal.2040@gmail.com',
+        decision
+      );
+      setPendingModRequests(prev => prev.filter(r => r.id !== requestId));
+      showToast(
+        res?.message || (decision === 'approve' ? 'تمت الموافقة وتغيير الصورة إلى سوداء وإشعار العميل' : 'تم رفض التغيير والإبقاء على الصورة'),
+        'success'
+      );
+    } catch (err: any) {
+      showToast('فشل تنفيذ القرار: ' + (err?.message || 'خطأ'), 'error');
+    } finally {
+      setDecidingReqId(null);
     }
   };
 
@@ -6774,21 +6825,21 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
             )}
           </div>
 
-          {/* Section 3: Islamic Sharia & Modesty Auto-Moderation Scanner */}
+          {/* Section 3: Islamic Sharia Admin Approval Queue (No automatic blocking) */}
           <div className="space-y-4 bg-white p-5 rounded-xl border border-red-200/80 shadow-2xs">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-2">
                 <ShieldAlert size={16} className="text-red-600" />
-                <h4 className="font-bold text-sm text-gray-900">٣. نظام الرقابة الشرعية التلقائي وتنظيف الصور المخالفة</h4>
+                <h4 className="font-bold text-sm text-gray-900">٣. نظام مراجعة الصور (لا يُحظر شيء إلا بموافقتك)</h4>
               </div>
               <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${serverModStatus?.hasKey ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
                 {serverModStatus?.hasKey
-                  ? 'مفعّل تلقائياً على السيرفر ✓'
+                  ? 'مفتاح الفحص مفعّل على السيرفر ✓'
                   : '⚠️ يتطلب مفتاح Gemini أعلاه للتفعيل على كل الأجهزة'}
               </span>
             </div>
             <p className="text-xs text-gray-600 leading-relaxed">
-              يقوم النظام تلقائياً عند رفع أو تحديث أي صورة شخصية أو بانر أو غلاف رواية بفحصها، وإذا تضمنت متبرجين أو متبرجات أو أي مخالفة للشريعة والآداب يستبدلها فوراً بصورة سوداء ويرسل رسالة التنبيه الرسمية للعميل.
+              لا يتم حظر أو تغيير أي صورة تلقائياً. عند رصد أي صورة مخالفة أو متبرجة يتم إرسالها هنا للمراجعة؛ ولك القرار في <strong>الموافقة</strong> (فتتغير إلى صورة سوداء وتصل رسالة المخالفة للعميل) أو <strong>الرفض</strong> (فتبقى الصورة كما هي).
             </p>
             {!serverModStatus?.hasKey && customAiKey.trim().length >= 15 && (
               <button
@@ -6805,37 +6856,120 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
                 className="text-xs bg-amber-600 hover:bg-amber-700 text-white font-bold px-4 py-2 rounded-xl flex items-center gap-2 cursor-pointer"
               >
                 <Check size={14} />
-                <span>تفعيل مفتاحي للرقابة التلقائية على السيرفر الآن</span>
+                <span>تفعيل مفتاحي للفحص على السيرفر الآن</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={handleAdminScanAllImages}
-              disabled={scanningAllImages}
-              className="monochrome-button text-xs px-4 py-2.5 rounded-xl !bg-red-600 hover:!bg-red-700 !text-white flex items-center gap-2 disabled:opacity-50 cursor-pointer"
-            >
-              {scanningAllImages ? <RefreshCw size={14} className="animate-spin" /> : <ShieldAlert size={14} />}
-              <span>{scanningAllImages ? 'جاري فحص كافة صور المنصة...' : 'فحص وتنظيف جميع الصور الحالية في المنصة الآن'}</span>
-            </button>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleAdminScanAllImages}
+                disabled={scanningAllImages}
+                className="monochrome-button text-xs px-4 py-2.5 rounded-xl !bg-red-600 hover:!bg-red-700 !text-white flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+              >
+                {scanningAllImages ? <RefreshCw size={14} className="animate-spin" /> : <ShieldAlert size={14} />}
+                <span>{scanningAllImages ? 'جاري فحص كافة صور المنصة...' : 'فحص صور المنصة وإرسال المخالفات للمراجعة'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={loadPendingModRequests}
+                disabled={loadingModRequests}
+                className="text-xs px-3.5 py-2 rounded-xl border border-gray-300 bg-gray-50 hover:bg-gray-100 text-gray-700 font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw size={13} className={loadingModRequests ? 'animate-spin' : ''} />
+                <span>تحديث قائمة المراجعة ({pendingModRequests.length})</span>
+              </button>
+            </div>
 
             {scanAllResult && (
-              <div className="p-3 bg-gray-50 rounded-xl border border-gray-200 text-xs space-y-2">
+              <div className="p-3 bg-gray-50 rounded-xl border border-gray-200 text-xs space-y-1">
                 <p className="font-bold text-gray-900">{scanAllResult.message}</p>
                 <p className="text-[11px] text-gray-500">
-                  الحسابات المفحوصة: {scanAllResult.scannedUsers} • الروايات: {scanAllResult.scannedNovels} • إجمالي الصور: {scanAllResult.scannedImages} • المستبدلة بسوداء: {scanAllResult.replacedCount}
+                  الحسابات المفحوصة: {scanAllResult.scannedUsers} • الروايات: {scanAllResult.scannedNovels} • إجمالي الصور: {scanAllResult.scannedImages}
                 </p>
-                {scanAllResult.replacements && scanAllResult.replacements.length > 0 && (
-                  <div className="space-y-1 pt-1 border-t border-gray-200 max-h-40 overflow-y-auto">
-                    {scanAllResult.replacements.map((r, i) => (
-                      <div key={i} className="text-[11px] text-red-700 flex items-center justify-between gap-2">
-                        <span>• {r.displayName} ({r.imageType === 'novel_cover' ? `غلاف: ${r.novelTitle}` : r.imageType === 'banner' ? 'بانر' : 'صورة شخصية'})</span>
-                        <span className="text-[10px] text-gray-500">{r.reason || 'مخالفة شرعية'}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
             )}
+
+            {/* Pending Admin Approval Queue */}
+            <div className="space-y-3 pt-2 border-t border-gray-100">
+              <h5 className="text-xs font-bold text-gray-800 flex items-center gap-2">
+                <span>طلبات بانتظار موافقتك أو رفضك</span>
+                {pendingModRequests.length > 0 && (
+                  <span className="bg-red-600 text-white text-[10px] px-2 py-0.5 rounded-full font-mono">
+                    {pendingModRequests.length}
+                  </span>
+                )}
+              </h5>
+
+              {pendingModRequests.length === 0 ? (
+                <div className="p-4 text-center text-xs text-gray-400 bg-gray-50 rounded-xl border border-dashed border-gray-200">
+                  لا توجد صور معلّقة بانتظار المراجعة حالياً.
+                </div>
+              ) : (
+                <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+                  {pendingModRequests.map((reqItem) => {
+                    const isWorking = decidingReqId === reqItem.id;
+                    const typeBadge =
+                      reqItem.imageType === 'novel_cover'
+                        ? `غلاف رواية: ${reqItem.novelTitle || ''}`
+                        : reqItem.imageType === 'banner'
+                          ? 'صورة الغلاف (البانر)'
+                          : 'الصورة الشخصية';
+                    return (
+                      <div key={reqItem.id} className="p-3.5 rounded-xl border border-red-200 bg-red-50/40 flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <a href={reqItem.imageUrl} target="_blank" rel="noreferrer" className="shrink-0 block w-16 h-16 rounded-xl overflow-hidden border border-black/15 bg-white shadow-xs" title="اضغط لفتح الصورة بحجمها الكامل">
+                            <img src={reqItem.imageUrl} alt="صورة للمراجعة" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                          </a>
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-bold text-gray-900">{reqItem.displayName || 'مستخدم'}</span>
+                              <span className="text-[10px] font-mono text-gray-500">(@{reqItem.username || 'user'})</span>
+                              <span className="text-[10px] bg-red-100 text-red-800 px-2 py-0.5 rounded-full font-bold">
+                                {typeBadge}
+                              </span>
+                            </div>
+                            {reqItem.reason && (
+                              <p className="text-[11px] text-red-700 leading-snug">{reqItem.reason}</p>
+                            )}
+                            {onOpenProfile && reqItem.userUid && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenProfile(reqItem.userUid)}
+                                className="text-[10px] text-gray-600 hover:text-black underline font-bold cursor-pointer"
+                              >
+                                عرض الملف الشخصي ←
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+                          <button
+                            type="button"
+                            disabled={isWorking}
+                            onClick={() => handleDecideModRequest(reqItem.id, 'approve')}
+                            className="flex-1 sm:flex-initial text-[11px] bg-black hover:bg-neutral-800 text-white font-bold px-3 py-2 rounded-lg flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer shadow-xs"
+                          >
+                            {isWorking ? <RefreshCw size={12} className="animate-spin" /> : <Check size={12} />}
+                            <span>موافقة (سوداء + رسالة)</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isWorking}
+                            onClick={() => handleDecideModRequest(reqItem.id, 'reject')}
+                            className="flex-1 sm:flex-initial text-[11px] bg-white hover:bg-gray-100 text-gray-800 border border-gray-300 font-bold px-3 py-2 rounded-lg flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                          >
+                            <X size={12} />
+                            <span>رفض التغيير</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

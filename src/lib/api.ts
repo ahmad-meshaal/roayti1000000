@@ -140,6 +140,15 @@ export const getModerationStatus = () =>
 export const saveServerModerationKey = (adminEmail: string, apiKey: string, runSweep = false) =>
   req<any>('/admin/moderation-key', { method: 'POST', body: JSON.stringify({ adminEmail, apiKey, runSweep }) });
 
+export const getModerationRequests = (adminEmail: string) =>
+  req<any[]>(`/admin/moderation-requests?adminEmail=${encodeURIComponent(adminEmail)}`);
+
+export const decideModerationRequest = (id: string, adminEmail: string, decision: 'approve' | 'reject') =>
+  req<any>(`/admin/moderation-requests/${encodeURIComponent(id)}/decide`, {
+    method: 'POST',
+    body: JSON.stringify({ adminEmail, decision }),
+  });
+
 // ─── Sitemap ──────────────────────────────────────────────────────────────────
 export const getSitemapData = () => req<any>('/sitemap-data');
 

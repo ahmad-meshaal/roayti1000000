@@ -5,8 +5,8 @@ import { eq, and, desc, asc } from 'drizzle-orm';
 import crypto from 'crypto';
 import { sanitizeIslamicContent } from '../lib/sanitizer';
 import {
-  enforceImageModeration,
-  isBlackReplacementImage,
+  queueImageForAdminApproval,
+  isImageAlreadyVerifiedClean,
 } from '../lib/imageModeration';
 
 const router = Router();
@@ -207,9 +207,9 @@ router.post('/external/import', async (req: Request, res: Response) => {
     const novelTitle = sanitizeIslamicContent(novelData.title.trim());
     const novelGenre = novelData.genre || (Array.isArray(novelData.genres) && novelData.genres[0]) || 'drama';
     const novelSummary = sanitizeIslamicContent(novelData.summary || novelData.description || '');
-    let novelCover = novelData.coverImage || novelData.cover || '';
-    if (typeof novelCover === 'string' && novelCover.trim() && !isBlackReplacementImage(novelCover)) {
-      const modRes = await enforceImageModeration({
+    const novelCover = novelData.coverImage || novelData.cover || '';
+    if (typeof novelCover === 'string' && novelCover.trim() && !isImageAlreadyVerifiedClean(novelCover)) {
+      void queueImageForAdminApproval({
         userUid: author.uid,
         displayName: author.displayName || 'كاتب',
         username: author.username || 'user',
@@ -218,7 +218,6 @@ router.post('/external/import', async (req: Request, res: Response) => {
         novelId,
         novelTitle,
       });
-      novelCover = modRes.finalUrl;
     }
     const novelStatus = (novelData.status === 'published' || novelData.isDraft === false) ? 'published' : 'draft';
     const language = novelData.language || 'ar';
