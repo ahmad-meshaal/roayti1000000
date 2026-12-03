@@ -1,5 +1,4 @@
 import crypto from "crypto";
-import { GoogleGenAI } from "@google/genai";
 import { db } from "@workspace/db";
 import {
   usersTable,
@@ -7,7 +6,7 @@ import {
   commentsTable,
   notificationsTable,
 } from "@workspace/db/schema";
-import { or, ilike, eq } from "drizzle-orm";
+import { or, ilike, eq, sql } from "drizzle-orm";
 
 /**
  * Pure solid #000000 black 64x64 PNG data URI used to replace prohibited images.
@@ -25,7 +24,81 @@ export type ModeratedImageType = "avatar" | "banner" | "novel_cover";
 
 // Cache verified clean image hashes in memory to avoid redundant AI checks
 const verifiedCleanImageHashes = new Set<string>();
-const MAX_CACHE_SIZE = 2000;
+const MAX_CACHE_SIZE = 3000;
+let cachedDbModerationKey: string | null = null;
+let settingsTableReady = false;
+let backgroundSweepRunning = false;
+
+function cleanApiKey(k?: string | null): string {
+  return (k || "")
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .replace(/[\r\n\t]/g, "");
+}
+
+async function ensureSettingsTable() {
+  if (settingsTableReady) return;
+  try {
+    await db.execute(
+      sql`CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT NOW())`
+    );
+    settingsTableReady = true;
+  } catch (err) {
+    console.warn("[Moderation] Could not ensure system_settings table:", err);
+  }
+}
+
+/**
+ * Persists a Gemini API key on the server (in system_settings) so image moderation
+ * runs automatically for every user across all browsers and devices.
+ */
+export async function saveServerModerationKey(apiKey: string): Promise<boolean> {
+  const cleaned = cleanApiKey(apiKey);
+  if (!cleaned || cleaned.length < 15) return false;
+  try {
+    await ensureSettingsTable();
+    await db.execute(
+      sql`INSERT INTO system_settings (key, value, updated_at) VALUES ('moderation_gemini_api_key', ${cleaned}, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`
+    );
+    cachedDbModerationKey = cleaned;
+    return true;
+  } catch (err) {
+    console.warn("[Moderation] Failed saving moderation key to DB:", err);
+    cachedDbModerationKey = cleaned;
+    return true;
+  }
+}
+
+export async function getServerModerationStatus(): Promise<{
+  hasKey: boolean;
+  source: "env" | "database" | "none";
+}> {
+  const envKey = cleanApiKey(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY);
+  if (envKey && envKey.length >= 15) {
+    return { hasKey: true, source: "env" };
+  }
+  const dbKey = await getDbModerationKey();
+  if (dbKey && dbKey.length >= 15) {
+    return { hasKey: true, source: "database" };
+  }
+  return { hasKey: false, source: "none" };
+}
+
+async function getDbModerationKey(): Promise<string> {
+  if (cachedDbModerationKey) return cachedDbModerationKey;
+  try {
+    await ensureSettingsTable();
+    const res: any = await db.execute(
+      sql`SELECT value FROM system_settings WHERE key = 'moderation_gemini_api_key' LIMIT 1`
+    );
+    const val = res?.rows?.[0]?.value;
+    if (typeof val === "string" && val.trim().length >= 15) {
+      cachedDbModerationKey = cleanApiKey(val);
+      return cachedDbModerationKey;
+    }
+  } catch (_) {}
+  return "";
+}
 
 function hashImageInput(input: string): string {
   return crypto.createHash("sha256").update(input).digest("hex");
@@ -37,6 +110,21 @@ function markImageCleanInCache(hash: string) {
     if (first) verifiedCleanImageHashes.delete(first);
   }
   verifiedCleanImageHashes.add(hash);
+}
+
+export function isImageAlreadyVerifiedClean(url?: string | null): boolean {
+  if (!url || typeof url !== "string") return true;
+  const trimmed = url.trim();
+  if (
+    !trimmed ||
+    isBlackReplacementImage(trimmed) ||
+    trimmed.includes("placeholder") ||
+    trimmed.includes("default") ||
+    trimmed.length < 20
+  ) {
+    return true;
+  }
+  return verifiedCleanImageHashes.has(hashImageInput(trimmed));
 }
 
 export function isBlackReplacementImage(url?: string | null): boolean {
@@ -53,10 +141,11 @@ export interface InspectResult {
   checked: boolean;
   isProhibited: boolean;
   reason?: string;
+  noKey?: boolean;
 }
 
 /**
- * Inspects an image (base64 data URI or http/https URL) using Gemini Vision
+ * Inspects an image (base64 data URI or http/https URL) using Gemini Vision REST v1beta API
  * and heuristic checks against Islamic Sharia & modesty standards.
  */
 export async function inspectImageForViolation(
@@ -128,7 +217,7 @@ export async function inspectImageForViolation(
           signal: controller.signal,
           headers: {
             "User-Agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
             Accept: "image/*,*/*;q=0.8",
           },
         });
@@ -151,19 +240,19 @@ export async function inspectImageForViolation(
       return { checked: false, isProhibited: false };
     }
 
-    const cleanKey = (k?: string) =>
-      (k || "")
-        .trim()
-        .replace(/^["']|["']$/g, "")
-        .replace(/[\r\n\t]/g, "");
-
+    const dbKey = await getDbModerationKey();
     const candidateKeys = [
-      cleanKey(process.env.GEMINI_API_KEY),
-      cleanKey(process.env.VITE_GEMINI_API_KEY),
-      cleanKey(extraApiKey),
-    ].filter((k, idx, arr) => k && k.length > 10 && arr.indexOf(k) === idx);
+      cleanApiKey(process.env.GEMINI_API_KEY),
+      cleanApiKey(process.env.VITE_GEMINI_API_KEY),
+      cleanApiKey(extraApiKey),
+      cleanApiKey(dbKey),
+    ].filter((k, idx, arr) => k && k.length >= 15 && arr.indexOf(k) === idx);
 
-    if (!base64Data || candidateKeys.length === 0) {
+    if (candidateKeys.length === 0) {
+      return { checked: false, isProhibited: false, noKey: true };
+    }
+
+    if (!base64Data) {
       return { checked: false, isProhibited: false };
     }
 
@@ -171,8 +260,8 @@ export async function inspectImageForViolation(
 المهمة: افحص هذه الصورة بدقة لتحديد ما إذا كانت تحتوي على أي مخالفة للشريعة الإسلامية أو الآداب العامة والأخلاق.
 
 تُعتبر الصورة **محرمة ومخالفة (isProhibited: true)** إذا احتوت على أي من التالي (سواء كانت صورة حقيقية أو رسم أو أنمي أو فن ذكاء اصطناعي):
-1. تبرج النساء والفتيات: إظهار شعر المرأة/الفتاة، الرقبة، الصدر، الكتفين، الذراعين، البطن، الساقين، أو ارتداء ملابس ضيقة تصف الجسد أو شفافة أو قصيرة، أو إظهار زينة ومكياج فاضح وإغراء.
-2. تبرج الرجال وكشف العورات: ظهور الرجل عاري الصدر/البطن بشكل فاضح أو كشف الفخذين/العورة، أو ملابس السباحة/الملابس الداخلية، أو مظهر مخل بالآداب والرجولة.
+1. تبرج النساء والفتيات: إظهار شعر المرأة/الفتاة، الرقبة، الصدر، الكتفين، الذراعين، البطن، الساقين، أو ارتداء ملابس ضيقة تصف الجسد أو شفافة أو قصيرة، أو إظهار زينة ومكياج فاضح وإغراء (حتى لو كانت صورة وجه فتاة/امرأة كاشفة للشعر أو متزينة).
+2. تبرج الرجال وكشف العورات: ظهور الرجل عاري الصدر أو البطن أو كاشفاً الفخذين/العورة، أو ملابس السباحة/الملابس الداخلية، أو مظهر مخل بالآداب والرجولة.
 3. العري وشبه العري والمشاهد المخلة بالحياء: أي إيحاءات جنسية، قبلات، أحضان غرامية فاضحة، وضعيات إغراء.
 4. المحرمات الظاهرة الأخرى: خمور ومسكرات، قمار، صلبان بارزة أو رموز شركية وعبادة أوثان/شياطين أو سحر، أو عنف دموي فاحش.
 
@@ -180,47 +269,82 @@ export async function inspectImageForViolation(
 - صورة رجل بلباس ساتر ومحتشم.
 - صورة طفل أو طفلة محتشمين.
 - صورة امرأة محجبة بحجاب شرعي كامل ساتر أو منقبة دون تبرج أو إغراء.
-- مناظر طبيعية، مساجد، كتب، خط عربي، سيارات، أشياء جماد، حيوانات، مباني، تصاميم هندسية أو تجريدية، أو صورة سوداء/بلون واحد.
+- مناظر طبيعية، مساجد، كتب، خط عربي، سيارات، جماد، حيوانات، مباني، تصاميم هندسية أو تجريدية، أو صورة سوداء/بلون واحد.
 
 أجب بصيغة JSON فقط بدون أي نص خارج JSON:
-{"isProhibited": true أو false, "reason": "سبب موجز بالعربية"}`;
+{"isProhibited": true, "reason": "..."} أو {"isProhibited": false, "reason": ""}`;
 
-    const candidateModels = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
+    const candidateModels = [
+      "gemini-2.0-flash",
+      "gemini-2.5-flash",
+      "gemini-1.5-flash",
+      "gemini-2.0-flash-lite",
+    ];
+
+    const safeMime = mimeType.startsWith("image/") ? mimeType : "image/jpeg";
 
     for (const activeKey of candidateKeys) {
-      const ai = new GoogleGenAI({ apiKey: activeKey });
-
       for (const currentModel of candidateModels) {
         try {
-          const response = await ai.models.generateContent({
-            model: currentModel,
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: mimeType.startsWith("image/") ? mimeType : "image/jpeg",
-                      data: base64Data,
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${currentModel}:generateContent?key=${encodeURIComponent(
+            activeKey
+          )}`;
+
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 15000);
+          const apiRes = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: "user",
+                  parts: [
+                    {
+                      inline_data: {
+                        mime_type: safeMime,
+                        data: base64Data,
+                      },
                     },
-                  },
-                  { text: prompt },
-                ],
+                    { text: prompt },
+                  ],
+                },
+              ],
+              generationConfig: {
+                temperature: 0.1,
+                responseMimeType: "application/json",
               },
-            ],
-            config: {
-              temperature: 0.1,
               safetySettings: [
                 { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
                 { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
                 { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
                 { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-              ] as any,
-            },
+              ],
+            }),
           });
+          clearTimeout(timeout);
 
-          const promptBlock = (response as any)?.promptFeedback?.blockReason;
-          const finishReason = (response as any)?.candidates?.[0]?.finishReason;
+          const resJson: any = await apiRes.json().catch(() => null);
+          if (!apiRes.ok) {
+            const errMsg = resJson?.error?.message || `HTTP ${apiRes.status}`;
+            if (
+              errMsg.includes("PROHIBITED_CONTENT") ||
+              errMsg.includes("SEXUALLY_EXPLICIT") ||
+              errMsg.includes("SAFETY")
+            ) {
+              return {
+                checked: true,
+                isProhibited: true,
+                reason: "تم رفض الصورة لتضمنها محتوى يخالف الآداب والحياء",
+              };
+            }
+            console.warn(`[Moderation] REST model ${currentModel} error:`, errMsg);
+            continue;
+          }
+
+          const promptBlock = resJson?.promptFeedback?.blockReason;
+          const finishReason = resJson?.candidates?.[0]?.finishReason;
           if (
             promptBlock ||
             finishReason === "SAFETY" ||
@@ -234,7 +358,12 @@ export async function inspectImageForViolation(
             };
           }
 
-          const textOutput = (response.text || "").trim();
+          const textOutput: string =
+            resJson?.candidates?.[0]?.content?.parts
+              ?.map((p: any) => p?.text || "")
+              .join("")
+              .trim() || "";
+
           const jsonMatch = textOutput.match(/\{[\s\S]*?\}/);
           if (jsonMatch) {
             const parsed = JSON.parse(jsonMatch[0]);
@@ -247,7 +376,7 @@ export async function inspectImageForViolation(
           }
 
           const lowerOut = textOutput.toLowerCase();
-          if (lowerOut.includes('"isprohibited": true') || lowerOut.includes('"istabarruj": true')) {
+          if (lowerOut.includes('"isprohibited": true') || lowerOut.includes('"isprohibited":true')) {
             return {
               checked: true,
               isProhibited: true,
@@ -260,19 +389,7 @@ export async function inspectImageForViolation(
             return { checked: true, isProhibited: false };
           }
         } catch (modelErr: any) {
-          const msg = String(modelErr?.message || "");
-          if (
-            msg.includes("PROHIBITED_CONTENT") ||
-            msg.includes("SEXUALLY_EXPLICIT") ||
-            msg.includes("SAFETY")
-          ) {
-            return {
-              checked: true,
-              isProhibited: true,
-              reason: "تم رفض الصورة لتضمنها محتوى يخالف الآداب والحياء",
-            };
-          }
-          console.warn(`[Moderation] Model ${currentModel} failed:`, msg);
+          console.warn(`[Moderation] REST call ${currentModel} exception:`, modelErr?.message);
         }
       }
     }
@@ -403,7 +520,7 @@ export async function enforceImageModeration({
   novelId?: string;
   novelTitle?: string;
   extraApiKey?: string;
-}): Promise<{ checked: boolean; isProhibited: boolean; finalUrl: string; reason?: string }> {
+}): Promise<{ checked: boolean; isProhibited: boolean; finalUrl: string; reason?: string; noKey?: boolean }> {
   const inspection = await inspectImageForViolation(imageUrl, extraApiKey);
 
   if (inspection.isProhibited) {
@@ -432,6 +549,7 @@ export async function enforceImageModeration({
     checked: inspection.checked,
     isProhibited: false,
     finalUrl: imageUrl,
+    noKey: inspection.noKey,
   };
 }
 
@@ -455,6 +573,82 @@ export async function syncBlackAvatarAcrossUserContent(userUid: string) {
   } catch (err) {
     console.warn("[Moderation] Failed syncing black avatar across content:", err);
   }
+}
+
+/**
+ * Triggers a non-blocking background sweep over existing unverified users and novels
+ * so legacy prohibited images are automatically detected, turned black, and notified.
+ */
+export function triggerBackgroundModerationSweep(extraApiKey?: string) {
+  if (backgroundSweepRunning) return;
+  backgroundSweepRunning = true;
+
+  (async () => {
+    try {
+      const status = await getServerModerationStatus();
+      if (!status.hasKey && !cleanApiKey(extraApiKey)) {
+        return;
+      }
+
+      const users = await db.select().from(usersTable).limit(200);
+      for (const user of users) {
+        if (user.photoURL && !isImageAlreadyVerifiedClean(user.photoURL)) {
+          const check = await inspectImageForViolation(user.photoURL, extraApiKey);
+          if (check.isProhibited) {
+            await syncBlackAvatarAcrossUserContent(user.uid);
+            await sendModerationNotices({
+              userUid: user.uid,
+              displayName: user.displayName,
+              username: user.username || undefined,
+              imageType: "avatar",
+              reason: check.reason,
+            });
+          }
+        }
+        if (user.bannerURL && !isImageAlreadyVerifiedClean(user.bannerURL)) {
+          const check = await inspectImageForViolation(user.bannerURL, extraApiKey);
+          if (check.isProhibited) {
+            await db
+              .update(usersTable)
+              .set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
+              .where(eq(usersTable.uid, user.uid));
+            await sendModerationNotices({
+              userUid: user.uid,
+              displayName: user.displayName,
+              username: user.username || undefined,
+              imageType: "banner",
+              reason: check.reason,
+            });
+          }
+        }
+      }
+
+      const novels = await db.select().from(novelsTable).limit(200);
+      for (const novel of novels) {
+        if (novel.coverImage && !isImageAlreadyVerifiedClean(novel.coverImage)) {
+          const check = await inspectImageForViolation(novel.coverImage, extraApiKey);
+          if (check.isProhibited) {
+            await db
+              .update(novelsTable)
+              .set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
+              .where(eq(novelsTable.id, novel.id));
+            await sendModerationNotices({
+              userUid: novel.authorUid,
+              displayName: novel.authorName || "كاتب",
+              imageType: "novel_cover",
+              novelId: novel.id,
+              novelTitle: novel.title,
+              reason: check.reason,
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("[Moderation] Background sweep error:", err);
+    } finally {
+      backgroundSweepRunning = false;
+    }
+  })();
 }
 
 /**

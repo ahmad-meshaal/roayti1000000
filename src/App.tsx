@@ -2172,10 +2172,24 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
       if (detail?.message) {
         showToast(detail.message, 'error');
       }
+      if (effectiveUserId) {
+        api.getUser(effectiveUserId).then(u => {
+          if (u) setUserProfile(u as UserProfile);
+        }).catch(() => {});
+      }
     };
     window.addEventListener('roayti-moderation-notice', onModerationNotice);
     return () => window.removeEventListener('roayti-moderation-notice', onModerationNotice);
-  }, []);
+  }, [effectiveUserId]);
+
+  // Automatically sync admin's custom Gemini API key to the server so moderation runs for all users
+  useEffect(() => {
+    if (!isAdmin) return;
+    const savedKey = typeof localStorage !== 'undefined' ? (localStorage.getItem('custom_gemini_api_key') || '').trim() : '';
+    if (savedKey && savedKey.length >= 15) {
+      api.saveServerModerationKey(effectiveEmail || 'ahmad.meshaal.2040@gmail.com', savedKey, true).catch(() => {});
+    }
+  }, [isAdmin, effectiveEmail]);
   const [selectedNovel, setSelectedNovel] = useState<Novel | null>(null);
   const [selectedChapter, setSelectedChapter] = useState<Chapter | null>(null);
   const [selectedProfileUid, setSelectedProfileUid] = useState<string | null>(null);
@@ -3570,8 +3584,8 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
             initial={{ opacity: 0, y: 50 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 50 }}
-            className={`fixed bottom-8 left-1/2 z-[100] -translate-x-1/2 rounded-full px-6 py-3 text-sm font-bold shadow-2xl backdrop-blur-md ${
-              toast.type === 'error' ? 'bg-red-500 text-white' : 'bg-black text-white'
+            className={`fixed bottom-8 left-1/2 z-[300] -translate-x-1/2 max-w-[92vw] w-max rounded-2xl px-6 py-3.5 text-sm font-bold shadow-2xl backdrop-blur-md text-center leading-relaxed ${
+              toast.type === 'error' ? 'bg-red-600 text-white' : 'bg-black text-white'
             }`}
           >
             {toast.message}
@@ -5937,6 +5951,12 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
     message: string;
     replacements?: Array<{ uid: string; displayName: string; username?: string; imageType: string; novelTitle?: string; reason?: string }>;
   } | null>(null);
+  const [serverModStatus, setServerModStatus] = useState<{ hasKey: boolean; source: string } | null>(null);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    api.getModerationStatus().then(setServerModStatus).catch(() => {});
+  }, [isAdmin]);
 
   useEffect(() => {
     setPhotoURL(profile?.photoURL || '');
@@ -6001,6 +6021,9 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
         const trimmedKey = (customAiKey || '').trim();
         if (trimmedKey) {
           localStorage.setItem('custom_gemini_api_key', trimmedKey);
+          if (isAdmin && trimmedKey.length >= 15) {
+            await api.saveServerModerationKey(effectiveEmail || 'ahmad.meshaal.2040@gmail.com', trimmedKey, false).catch(() => {});
+          }
         }
       }
       const savedUser = await onUpdateProfile({ 
@@ -6142,12 +6165,15 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
     if (file) {
       const reader = new FileReader();
       reader.onloadend = async () => {
+        let base64 = reader.result as string;
         try {
-          const compressed = await resizeAndCompressImage(reader.result as string, 400, 400, 0.75);
-          setPhotoURL(compressed);
-        } catch {
-          setPhotoURL(reader.result as string);
-        }
+          base64 = await resizeAndCompressImage(base64, 400, 400, 0.75);
+        } catch {}
+        setPhotoURL(base64);
+        try {
+          const uploadedUrl = await uploadBase64Image(base64, `avatars/${profile.uid}.png`, profile.uid);
+          if (uploadedUrl) setPhotoURL(uploadedUrl);
+        } catch {}
       };
       reader.readAsDataURL(file);
     }
@@ -6158,12 +6184,15 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
     if (file) {
       const reader = new FileReader();
       reader.onloadend = async () => {
+        let base64 = reader.result as string;
         try {
-          const compressed = await resizeAndCompressImage(reader.result as string, 2048, 576, 0.8);
-          setBannerURL(compressed);
-        } catch {
-          setBannerURL(reader.result as string);
-        }
+          base64 = await resizeAndCompressImage(base64, 2048, 576, 0.8);
+        } catch {}
+        setBannerURL(base64);
+        try {
+          const uploadedUrl = await uploadBase64Image(base64, `banners/${profile.uid}.jpg`, profile.uid);
+          if (uploadedUrl) setBannerURL(uploadedUrl);
+        } catch {}
       };
       reader.readAsDataURL(file);
     }
@@ -6419,12 +6448,18 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
               className="monochrome-input flex-grow text-xs font-mono bg-white"
             />
             <button 
-              onClick={() => {
+              onClick={async () => {
                 const trimmedKey = customAiKey.trim();
                 if (trimmedKey && trimmedKey.length < 15) {
                   showToast(t('invalid_gemini_key_len', '⚠️ يرجى التأكد من كتابة مفتاح Google Gemini بشكل صحيح'), 'error');
                 } else {
                   localStorage.setItem('custom_gemini_api_key', trimmedKey);
+                  if (isAdmin && trimmedKey.length >= 15) {
+                    try {
+                      await api.saveServerModerationKey(effectiveEmail || 'ahmad.meshaal.2040@gmail.com', trimmedKey, true);
+                      setServerModStatus({ hasKey: true, source: 'database' });
+                    } catch {}
+                  }
                   showToast(t('key_saved_success', 'تم حفظ وتفعيل مفتاح الذكاء الاصطناعي بنجاح!'), 'success');
                 }
               }}
@@ -6745,13 +6780,33 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
                 <ShieldAlert size={16} className="text-red-600" />
                 <h4 className="font-bold text-sm text-gray-900">٣. نظام الرقابة الشرعية التلقائي وتنظيف الصور المخالفة</h4>
               </div>
-              <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full">
-                مفعّل تلقائياً ✓
+              <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${serverModStatus?.hasKey ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                {serverModStatus?.hasKey
+                  ? 'مفعّل تلقائياً على السيرفر ✓'
+                  : '⚠️ يتطلب مفتاح Gemini أعلاه للتفعيل على كل الأجهزة'}
               </span>
             </div>
             <p className="text-xs text-gray-600 leading-relaxed">
               يقوم النظام تلقائياً عند رفع أو تحديث أي صورة شخصية أو بانر أو غلاف رواية بفحصها، وإذا تضمنت متبرجين أو متبرجات أو أي مخالفة للشريعة والآداب يستبدلها فوراً بصورة سوداء ويرسل رسالة التنبيه الرسمية للعميل.
             </p>
+            {!serverModStatus?.hasKey && customAiKey.trim().length >= 15 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await api.saveServerModerationKey(effectiveEmail || 'ahmad.meshaal.2040@gmail.com', customAiKey.trim(), true);
+                    setServerModStatus({ hasKey: true, source: 'database' });
+                    showToast(res?.message || 'تم ربط المفتاح بالسيرفر بنجاح', 'success');
+                  } catch (err: any) {
+                    showToast('تعذر ربط المفتاح: ' + (err?.message || 'خطأ'), 'error');
+                  }
+                }}
+                className="text-xs bg-amber-600 hover:bg-amber-700 text-white font-bold px-4 py-2 rounded-xl flex items-center gap-2 cursor-pointer"
+              >
+                <Check size={14} />
+                <span>تفعيل مفتاحي للرقابة التلقائية على السيرفر الآن</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleAdminScanAllImages}

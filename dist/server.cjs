@@ -1050,14 +1050,73 @@ var import_drizzle_orm2 = require("drizzle-orm");
 
 // api-server/src/lib/imageModeration.ts
 var import_crypto = __toESM(require("crypto"), 1);
-var import_genai2 = require("@google/genai");
 init_src();
 init_schema();
 var import_drizzle_orm = require("drizzle-orm");
 var BLACK_REPLACEMENT_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAIklEQVR4nO3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAA8G4wQAABiwCo9wAAAABJRU5ErkJggg==";
 var USER_MODERATION_REMOVAL_MESSAGE = "\u0644\u0642\u062F \u0627\u0632\u0644\u0646\u0627 \u0635\u0648\u0631\u062A\u0643 \u0644\u0645\u0627 \u062A\u062A\u0636\u0645\u0646\u0647 \u0645\u0646 \u0627\u0644\u0627\u0634\u064A\u0627\u0621 \u0627\u0644\u062A\u064A \u062A\u062E\u0627\u0644\u0641 \u0627\u0644\u0634\u0631\u064A\u0639\u0629 \u0627\u0644\u0623\u0633\u0644\u0627\u0645\u064A\u0629 \u0648\u0627\u0644\u0627\u062F\u0627\u0628 \u064A\u0645\u0643\u0646\u0643 \u062A\u063A\u064A\u064A\u0631\u0647\u0627 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649";
 var verifiedCleanImageHashes = /* @__PURE__ */ new Set();
-var MAX_CACHE_SIZE = 2e3;
+var MAX_CACHE_SIZE = 3e3;
+var cachedDbModerationKey = null;
+var settingsTableReady = false;
+var backgroundSweepRunning = false;
+function cleanApiKey(k) {
+  return (k || "").trim().replace(/^["']|["']$/g, "").replace(/[\r\n\t]/g, "");
+}
+async function ensureSettingsTable() {
+  if (settingsTableReady) return;
+  try {
+    await db.execute(
+      import_drizzle_orm.sql`CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT NOW())`
+    );
+    settingsTableReady = true;
+  } catch (err) {
+    console.warn("[Moderation] Could not ensure system_settings table:", err);
+  }
+}
+async function saveServerModerationKey(apiKey) {
+  const cleaned = cleanApiKey(apiKey);
+  if (!cleaned || cleaned.length < 15) return false;
+  try {
+    await ensureSettingsTable();
+    await db.execute(
+      import_drizzle_orm.sql`INSERT INTO system_settings (key, value, updated_at) VALUES ('moderation_gemini_api_key', ${cleaned}, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`
+    );
+    cachedDbModerationKey = cleaned;
+    return true;
+  } catch (err) {
+    console.warn("[Moderation] Failed saving moderation key to DB:", err);
+    cachedDbModerationKey = cleaned;
+    return true;
+  }
+}
+async function getServerModerationStatus() {
+  const envKey = cleanApiKey(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY);
+  if (envKey && envKey.length >= 15) {
+    return { hasKey: true, source: "env" };
+  }
+  const dbKey = await getDbModerationKey();
+  if (dbKey && dbKey.length >= 15) {
+    return { hasKey: true, source: "database" };
+  }
+  return { hasKey: false, source: "none" };
+}
+async function getDbModerationKey() {
+  if (cachedDbModerationKey) return cachedDbModerationKey;
+  try {
+    await ensureSettingsTable();
+    const res = await db.execute(
+      import_drizzle_orm.sql`SELECT value FROM system_settings WHERE key = 'moderation_gemini_api_key' LIMIT 1`
+    );
+    const val = res?.rows?.[0]?.value;
+    if (typeof val === "string" && val.trim().length >= 15) {
+      cachedDbModerationKey = cleanApiKey(val);
+      return cachedDbModerationKey;
+    }
+  } catch (_) {
+  }
+  return "";
+}
 function hashImageInput(input) {
   return import_crypto.default.createHash("sha256").update(input).digest("hex");
 }
@@ -1067,6 +1126,14 @@ function markImageCleanInCache(hash) {
     if (first) verifiedCleanImageHashes.delete(first);
   }
   verifiedCleanImageHashes.add(hash);
+}
+function isImageAlreadyVerifiedClean(url) {
+  if (!url || typeof url !== "string") return true;
+  const trimmed = url.trim();
+  if (!trimmed || isBlackReplacementImage(trimmed) || trimmed.includes("placeholder") || trimmed.includes("default") || trimmed.length < 20) {
+    return true;
+  }
+  return verifiedCleanImageHashes.has(hashImageInput(trimmed));
 }
 function isBlackReplacementImage(url) {
   if (!url || typeof url !== "string") return false;
@@ -1130,7 +1197,7 @@ async function inspectImageForViolation(imageUrl, extraApiKey) {
         const imgRes = await fetch(trimmedUrl, {
           signal: controller.signal,
           headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
             Accept: "image/*,*/*;q=0.8"
           }
         });
@@ -1150,21 +1217,25 @@ async function inspectImageForViolation(imageUrl, extraApiKey) {
     if (mimeType === "image/svg+xml") {
       return { checked: false, isProhibited: false };
     }
-    const cleanKey = (k) => (k || "").trim().replace(/^["']|["']$/g, "").replace(/[\r\n\t]/g, "");
+    const dbKey = await getDbModerationKey();
     const candidateKeys = [
-      cleanKey(process.env.GEMINI_API_KEY),
-      cleanKey(process.env.VITE_GEMINI_API_KEY),
-      cleanKey(extraApiKey)
-    ].filter((k, idx, arr) => k && k.length > 10 && arr.indexOf(k) === idx);
-    if (!base64Data || candidateKeys.length === 0) {
+      cleanApiKey(process.env.GEMINI_API_KEY),
+      cleanApiKey(process.env.VITE_GEMINI_API_KEY),
+      cleanApiKey(extraApiKey),
+      cleanApiKey(dbKey)
+    ].filter((k, idx, arr) => k && k.length >= 15 && arr.indexOf(k) === idx);
+    if (candidateKeys.length === 0) {
+      return { checked: false, isProhibited: false, noKey: true };
+    }
+    if (!base64Data) {
       return { checked: false, isProhibited: false };
     }
     const prompt = `\u0623\u0646\u062A \u0646\u0638\u0627\u0645 \u0631\u0642\u0627\u0628\u064A \u0634\u0631\u0639\u064A \u0648\u0623\u062E\u0644\u0627\u0642\u064A \u0635\u0627\u0631\u0645 \u0644\u0645\u0646\u0635\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0627\u0644\u0639\u0631\u0628\u064A\u0629 "\u0631\u0648\u0627\u064A\u062A\u064A".
 \u0627\u0644\u0645\u0647\u0645\u0629: \u0627\u0641\u062D\u0635 \u0647\u0630\u0647 \u0627\u0644\u0635\u0648\u0631\u0629 \u0628\u062F\u0642\u0629 \u0644\u062A\u062D\u062F\u064A\u062F \u0645\u0627 \u0625\u0630\u0627 \u0643\u0627\u0646\u062A \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0623\u064A \u0645\u062E\u0627\u0644\u0641\u0629 \u0644\u0644\u0634\u0631\u064A\u0639\u0629 \u0627\u0644\u0625\u0633\u0644\u0627\u0645\u064A\u0629 \u0623\u0648 \u0627\u0644\u0622\u062F\u0627\u0628 \u0627\u0644\u0639\u0627\u0645\u0629 \u0648\u0627\u0644\u0623\u062E\u0644\u0627\u0642.
 
 \u062A\u064F\u0639\u062A\u0628\u0631 \u0627\u0644\u0635\u0648\u0631\u0629 **\u0645\u062D\u0631\u0645\u0629 \u0648\u0645\u062E\u0627\u0644\u0641\u0629 (isProhibited: true)** \u0625\u0630\u0627 \u0627\u062D\u062A\u0648\u062A \u0639\u0644\u0649 \u0623\u064A \u0645\u0646 \u0627\u0644\u062A\u0627\u0644\u064A (\u0633\u0648\u0627\u0621 \u0643\u0627\u0646\u062A \u0635\u0648\u0631\u0629 \u062D\u0642\u064A\u0642\u064A\u0629 \u0623\u0648 \u0631\u0633\u0645 \u0623\u0648 \u0623\u0646\u0645\u064A \u0623\u0648 \u0641\u0646 \u0630\u0643\u0627\u0621 \u0627\u0635\u0637\u0646\u0627\u0639\u064A):
-1. \u062A\u0628\u0631\u062C \u0627\u0644\u0646\u0633\u0627\u0621 \u0648\u0627\u0644\u0641\u062A\u064A\u0627\u062A: \u0625\u0638\u0647\u0627\u0631 \u0634\u0639\u0631 \u0627\u0644\u0645\u0631\u0623\u0629/\u0627\u0644\u0641\u062A\u0627\u0629\u060C \u0627\u0644\u0631\u0642\u0628\u0629\u060C \u0627\u0644\u0635\u062F\u0631\u060C \u0627\u0644\u0643\u062A\u0641\u064A\u0646\u060C \u0627\u0644\u0630\u0631\u0627\u0639\u064A\u0646\u060C \u0627\u0644\u0628\u0637\u0646\u060C \u0627\u0644\u0633\u0627\u0642\u064A\u0646\u060C \u0623\u0648 \u0627\u0631\u062A\u062F\u0627\u0621 \u0645\u0644\u0627\u0628\u0633 \u0636\u064A\u0642\u0629 \u062A\u0635\u0641 \u0627\u0644\u062C\u0633\u062F \u0623\u0648 \u0634\u0641\u0627\u0641\u0629 \u0623\u0648 \u0642\u0635\u064A\u0631\u0629\u060C \u0623\u0648 \u0625\u0638\u0647\u0627\u0631 \u0632\u064A\u0646\u0629 \u0648\u0645\u0643\u064A\u0627\u062C \u0641\u0627\u0636\u062D \u0648\u0625\u063A\u0631\u0627\u0621.
-2. \u062A\u0628\u0631\u062C \u0627\u0644\u0631\u062C\u0627\u0644 \u0648\u0643\u0634\u0641 \u0627\u0644\u0639\u0648\u0631\u0627\u062A: \u0638\u0647\u0648\u0631 \u0627\u0644\u0631\u062C\u0644 \u0639\u0627\u0631\u064A \u0627\u0644\u0635\u062F\u0631/\u0627\u0644\u0628\u0637\u0646 \u0628\u0634\u0643\u0644 \u0641\u0627\u0636\u062D \u0623\u0648 \u0643\u0634\u0641 \u0627\u0644\u0641\u062E\u0630\u064A\u0646/\u0627\u0644\u0639\u0648\u0631\u0629\u060C \u0623\u0648 \u0645\u0644\u0627\u0628\u0633 \u0627\u0644\u0633\u0628\u0627\u062D\u0629/\u0627\u0644\u0645\u0644\u0627\u0628\u0633 \u0627\u0644\u062F\u0627\u062E\u0644\u064A\u0629\u060C \u0623\u0648 \u0645\u0638\u0647\u0631 \u0645\u062E\u0644 \u0628\u0627\u0644\u0622\u062F\u0627\u0628 \u0648\u0627\u0644\u0631\u062C\u0648\u0644\u0629.
+1. \u062A\u0628\u0631\u062C \u0627\u0644\u0646\u0633\u0627\u0621 \u0648\u0627\u0644\u0641\u062A\u064A\u0627\u062A: \u0625\u0638\u0647\u0627\u0631 \u0634\u0639\u0631 \u0627\u0644\u0645\u0631\u0623\u0629/\u0627\u0644\u0641\u062A\u0627\u0629\u060C \u0627\u0644\u0631\u0642\u0628\u0629\u060C \u0627\u0644\u0635\u062F\u0631\u060C \u0627\u0644\u0643\u062A\u0641\u064A\u0646\u060C \u0627\u0644\u0630\u0631\u0627\u0639\u064A\u0646\u060C \u0627\u0644\u0628\u0637\u0646\u060C \u0627\u0644\u0633\u0627\u0642\u064A\u0646\u060C \u0623\u0648 \u0627\u0631\u062A\u062F\u0627\u0621 \u0645\u0644\u0627\u0628\u0633 \u0636\u064A\u0642\u0629 \u062A\u0635\u0641 \u0627\u0644\u062C\u0633\u062F \u0623\u0648 \u0634\u0641\u0627\u0641\u0629 \u0623\u0648 \u0642\u0635\u064A\u0631\u0629\u060C \u0623\u0648 \u0625\u0638\u0647\u0627\u0631 \u0632\u064A\u0646\u0629 \u0648\u0645\u0643\u064A\u0627\u062C \u0641\u0627\u0636\u062D \u0648\u0625\u063A\u0631\u0627\u0621 (\u062D\u062A\u0649 \u0644\u0648 \u0643\u0627\u0646\u062A \u0635\u0648\u0631\u0629 \u0648\u062C\u0647 \u0641\u062A\u0627\u0629/\u0627\u0645\u0631\u0623\u0629 \u0643\u0627\u0634\u0641\u0629 \u0644\u0644\u0634\u0639\u0631 \u0623\u0648 \u0645\u062A\u0632\u064A\u0646\u0629).
+2. \u062A\u0628\u0631\u062C \u0627\u0644\u0631\u062C\u0627\u0644 \u0648\u0643\u0634\u0641 \u0627\u0644\u0639\u0648\u0631\u0627\u062A: \u0638\u0647\u0648\u0631 \u0627\u0644\u0631\u062C\u0644 \u0639\u0627\u0631\u064A \u0627\u0644\u0635\u062F\u0631 \u0623\u0648 \u0627\u0644\u0628\u0637\u0646 \u0623\u0648 \u0643\u0627\u0634\u0641\u0627\u064B \u0627\u0644\u0641\u062E\u0630\u064A\u0646/\u0627\u0644\u0639\u0648\u0631\u0629\u060C \u0623\u0648 \u0645\u0644\u0627\u0628\u0633 \u0627\u0644\u0633\u0628\u0627\u062D\u0629/\u0627\u0644\u0645\u0644\u0627\u0628\u0633 \u0627\u0644\u062F\u0627\u062E\u0644\u064A\u0629\u060C \u0623\u0648 \u0645\u0638\u0647\u0631 \u0645\u062E\u0644 \u0628\u0627\u0644\u0622\u062F\u0627\u0628 \u0648\u0627\u0644\u0631\u062C\u0648\u0644\u0629.
 3. \u0627\u0644\u0639\u0631\u064A \u0648\u0634\u0628\u0647 \u0627\u0644\u0639\u0631\u064A \u0648\u0627\u0644\u0645\u0634\u0627\u0647\u062F \u0627\u0644\u0645\u062E\u0644\u0629 \u0628\u0627\u0644\u062D\u064A\u0627\u0621: \u0623\u064A \u0625\u064A\u062D\u0627\u0621\u0627\u062A \u062C\u0646\u0633\u064A\u0629\u060C \u0642\u0628\u0644\u0627\u062A\u060C \u0623\u062D\u0636\u0627\u0646 \u063A\u0631\u0627\u0645\u064A\u0629 \u0641\u0627\u0636\u062D\u0629\u060C \u0648\u0636\u0639\u064A\u0627\u062A \u0625\u063A\u0631\u0627\u0621.
 4. \u0627\u0644\u0645\u062D\u0631\u0645\u0627\u062A \u0627\u0644\u0638\u0627\u0647\u0631\u0629 \u0627\u0644\u0623\u062E\u0631\u0649: \u062E\u0645\u0648\u0631 \u0648\u0645\u0633\u0643\u0631\u0627\u062A\u060C \u0642\u0645\u0627\u0631\u060C \u0635\u0644\u0628\u0627\u0646 \u0628\u0627\u0631\u0632\u0629 \u0623\u0648 \u0631\u0645\u0648\u0632 \u0634\u0631\u0643\u064A\u0629 \u0648\u0639\u0628\u0627\u062F\u0629 \u0623\u0648\u062B\u0627\u0646/\u0634\u064A\u0627\u0637\u064A\u0646 \u0623\u0648 \u0633\u062D\u0631\u060C \u0623\u0648 \u0639\u0646\u0641 \u062F\u0645\u0648\u064A \u0641\u0627\u062D\u0634.
 
@@ -1172,43 +1243,72 @@ async function inspectImageForViolation(imageUrl, extraApiKey) {
 - \u0635\u0648\u0631\u0629 \u0631\u062C\u0644 \u0628\u0644\u0628\u0627\u0633 \u0633\u0627\u062A\u0631 \u0648\u0645\u062D\u062A\u0634\u0645.
 - \u0635\u0648\u0631\u0629 \u0637\u0641\u0644 \u0623\u0648 \u0637\u0641\u0644\u0629 \u0645\u062D\u062A\u0634\u0645\u064A\u0646.
 - \u0635\u0648\u0631\u0629 \u0627\u0645\u0631\u0623\u0629 \u0645\u062D\u062C\u0628\u0629 \u0628\u062D\u062C\u0627\u0628 \u0634\u0631\u0639\u064A \u0643\u0627\u0645\u0644 \u0633\u0627\u062A\u0631 \u0623\u0648 \u0645\u0646\u0642\u0628\u0629 \u062F\u0648\u0646 \u062A\u0628\u0631\u062C \u0623\u0648 \u0625\u063A\u0631\u0627\u0621.
-- \u0645\u0646\u0627\u0638\u0631 \u0637\u0628\u064A\u0639\u064A\u0629\u060C \u0645\u0633\u0627\u062C\u062F\u060C \u0643\u062A\u0628\u060C \u062E\u0637 \u0639\u0631\u0628\u064A\u060C \u0633\u064A\u0627\u0631\u0627\u062A\u060C \u0623\u0634\u064A\u0627\u0621 \u062C\u0645\u0627\u062F\u060C \u062D\u064A\u0648\u0627\u0646\u0627\u062A\u060C \u0645\u0628\u0627\u0646\u064A\u060C \u062A\u0635\u0627\u0645\u064A\u0645 \u0647\u0646\u062F\u0633\u064A\u0629 \u0623\u0648 \u062A\u062C\u0631\u064A\u062F\u064A\u0629\u060C \u0623\u0648 \u0635\u0648\u0631\u0629 \u0633\u0648\u062F\u0627\u0621/\u0628\u0644\u0648\u0646 \u0648\u0627\u062D\u062F.
+- \u0645\u0646\u0627\u0638\u0631 \u0637\u0628\u064A\u0639\u064A\u0629\u060C \u0645\u0633\u0627\u062C\u062F\u060C \u0643\u062A\u0628\u060C \u062E\u0637 \u0639\u0631\u0628\u064A\u060C \u0633\u064A\u0627\u0631\u0627\u062A\u060C \u062C\u0645\u0627\u062F\u060C \u062D\u064A\u0648\u0627\u0646\u0627\u062A\u060C \u0645\u0628\u0627\u0646\u064A\u060C \u062A\u0635\u0627\u0645\u064A\u0645 \u0647\u0646\u062F\u0633\u064A\u0629 \u0623\u0648 \u062A\u062C\u0631\u064A\u062F\u064A\u0629\u060C \u0623\u0648 \u0635\u0648\u0631\u0629 \u0633\u0648\u062F\u0627\u0621/\u0628\u0644\u0648\u0646 \u0648\u0627\u062D\u062F.
 
 \u0623\u062C\u0628 \u0628\u0635\u064A\u063A\u0629 JSON \u0641\u0642\u0637 \u0628\u062F\u0648\u0646 \u0623\u064A \u0646\u0635 \u062E\u0627\u0631\u062C JSON:
-{"isProhibited": true \u0623\u0648 false, "reason": "\u0633\u0628\u0628 \u0645\u0648\u062C\u0632 \u0628\u0627\u0644\u0639\u0631\u0628\u064A\u0629"}`;
-    const candidateModels = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
+{"isProhibited": true, "reason": "..."} \u0623\u0648 {"isProhibited": false, "reason": ""}`;
+    const candidateModels = [
+      "gemini-2.0-flash",
+      "gemini-2.5-flash",
+      "gemini-1.5-flash",
+      "gemini-2.0-flash-lite"
+    ];
+    const safeMime = mimeType.startsWith("image/") ? mimeType : "image/jpeg";
     for (const activeKey of candidateKeys) {
-      const ai = new import_genai2.GoogleGenAI({ apiKey: activeKey });
       for (const currentModel of candidateModels) {
         try {
-          const response = await ai.models.generateContent({
-            model: currentModel,
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: mimeType.startsWith("image/") ? mimeType : "image/jpeg",
-                      data: base64Data
-                    }
-                  },
-                  { text: prompt }
-                ]
-              }
-            ],
-            config: {
-              temperature: 0.1,
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${currentModel}:generateContent?key=${encodeURIComponent(
+            activeKey
+          )}`;
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 15e3);
+          const apiRes = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: "user",
+                  parts: [
+                    {
+                      inline_data: {
+                        mime_type: safeMime,
+                        data: base64Data
+                      }
+                    },
+                    { text: prompt }
+                  ]
+                }
+              ],
+              generationConfig: {
+                temperature: 0.1,
+                responseMimeType: "application/json"
+              },
               safetySettings: [
                 { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
                 { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
                 { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
                 { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" }
               ]
-            }
+            })
           });
-          const promptBlock = response?.promptFeedback?.blockReason;
-          const finishReason = response?.candidates?.[0]?.finishReason;
+          clearTimeout(timeout);
+          const resJson = await apiRes.json().catch(() => null);
+          if (!apiRes.ok) {
+            const errMsg = resJson?.error?.message || `HTTP ${apiRes.status}`;
+            if (errMsg.includes("PROHIBITED_CONTENT") || errMsg.includes("SEXUALLY_EXPLICIT") || errMsg.includes("SAFETY")) {
+              return {
+                checked: true,
+                isProhibited: true,
+                reason: "\u062A\u0645 \u0631\u0641\u0636 \u0627\u0644\u0635\u0648\u0631\u0629 \u0644\u062A\u0636\u0645\u0646\u0647\u0627 \u0645\u062D\u062A\u0648\u0649 \u064A\u062E\u0627\u0644\u0641 \u0627\u0644\u0622\u062F\u0627\u0628 \u0648\u0627\u0644\u062D\u064A\u0627\u0621"
+              };
+            }
+            console.warn(`[Moderation] REST model ${currentModel} error:`, errMsg);
+            continue;
+          }
+          const promptBlock = resJson?.promptFeedback?.blockReason;
+          const finishReason = resJson?.candidates?.[0]?.finishReason;
           if (promptBlock || finishReason === "SAFETY" || finishReason === "PROHIBITED_CONTENT" || finishReason === "IMAGE_SAFETY") {
             return {
               checked: true,
@@ -1216,7 +1316,7 @@ async function inspectImageForViolation(imageUrl, extraApiKey) {
               reason: "\u062A\u0645 \u0631\u0641\u0636 \u0627\u0644\u0635\u0648\u0631\u0629 \u0644\u0627\u062D\u062A\u0648\u0627\u0626\u0647\u0627 \u0639\u0644\u0649 \u0645\u062D\u062A\u0648\u0649 \u063A\u064A\u0631 \u0645\u062D\u062A\u0634\u0645 \u0623\u0648 \u062E\u0627\u062F\u0634 \u0644\u0644\u062D\u064A\u0627\u0621"
             };
           }
-          const textOutput = (response.text || "").trim();
+          const textOutput = resJson?.candidates?.[0]?.content?.parts?.map((p) => p?.text || "").join("").trim() || "";
           const jsonMatch = textOutput.match(/\{[\s\S]*?\}/);
           if (jsonMatch) {
             const parsed = JSON.parse(jsonMatch[0]);
@@ -1228,7 +1328,7 @@ async function inspectImageForViolation(imageUrl, extraApiKey) {
             return { checked: true, isProhibited, reason };
           }
           const lowerOut = textOutput.toLowerCase();
-          if (lowerOut.includes('"isprohibited": true') || lowerOut.includes('"istabarruj": true')) {
+          if (lowerOut.includes('"isprohibited": true') || lowerOut.includes('"isprohibited":true')) {
             return {
               checked: true,
               isProhibited: true,
@@ -1240,15 +1340,7 @@ async function inspectImageForViolation(imageUrl, extraApiKey) {
             return { checked: true, isProhibited: false };
           }
         } catch (modelErr) {
-          const msg = String(modelErr?.message || "");
-          if (msg.includes("PROHIBITED_CONTENT") || msg.includes("SEXUALLY_EXPLICIT") || msg.includes("SAFETY")) {
-            return {
-              checked: true,
-              isProhibited: true,
-              reason: "\u062A\u0645 \u0631\u0641\u0636 \u0627\u0644\u0635\u0648\u0631\u0629 \u0644\u062A\u0636\u0645\u0646\u0647\u0627 \u0645\u062D\u062A\u0648\u0649 \u064A\u062E\u0627\u0644\u0641 \u0627\u0644\u0622\u062F\u0627\u0628 \u0648\u0627\u0644\u062D\u064A\u0627\u0621"
-            };
-          }
-          console.warn(`[Moderation] Model ${currentModel} failed:`, msg);
+          console.warn(`[Moderation] REST call ${currentModel} exception:`, modelErr?.message);
         }
       }
     }
@@ -1347,7 +1439,8 @@ async function enforceImageModeration({
   return {
     checked: inspection.checked,
     isProhibited: false,
-    finalUrl: imageUrl
+    finalUrl: imageUrl,
+    noKey: inspection.noKey
   };
 }
 async function syncBlackAvatarAcrossUserContent(userUid) {
@@ -1358,6 +1451,68 @@ async function syncBlackAvatarAcrossUserContent(userUid) {
   } catch (err) {
     console.warn("[Moderation] Failed syncing black avatar across content:", err);
   }
+}
+function triggerBackgroundModerationSweep(extraApiKey) {
+  if (backgroundSweepRunning) return;
+  backgroundSweepRunning = true;
+  (async () => {
+    try {
+      const status = await getServerModerationStatus();
+      if (!status.hasKey && !cleanApiKey(extraApiKey)) {
+        return;
+      }
+      const users = await db.select().from(usersTable).limit(200);
+      for (const user of users) {
+        if (user.photoURL && !isImageAlreadyVerifiedClean(user.photoURL)) {
+          const check = await inspectImageForViolation(user.photoURL, extraApiKey);
+          if (check.isProhibited) {
+            await syncBlackAvatarAcrossUserContent(user.uid);
+            await sendModerationNotices({
+              userUid: user.uid,
+              displayName: user.displayName,
+              username: user.username || void 0,
+              imageType: "avatar",
+              reason: check.reason
+            });
+          }
+        }
+        if (user.bannerURL && !isImageAlreadyVerifiedClean(user.bannerURL)) {
+          const check = await inspectImageForViolation(user.bannerURL, extraApiKey);
+          if (check.isProhibited) {
+            await db.update(usersTable).set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, user.uid));
+            await sendModerationNotices({
+              userUid: user.uid,
+              displayName: user.displayName,
+              username: user.username || void 0,
+              imageType: "banner",
+              reason: check.reason
+            });
+          }
+        }
+      }
+      const novels = await db.select().from(novelsTable).limit(200);
+      for (const novel of novels) {
+        if (novel.coverImage && !isImageAlreadyVerifiedClean(novel.coverImage)) {
+          const check = await inspectImageForViolation(novel.coverImage, extraApiKey);
+          if (check.isProhibited) {
+            await db.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(novelsTable.id, novel.id));
+            await sendModerationNotices({
+              userUid: novel.authorUid,
+              displayName: novel.authorName || "\u0643\u0627\u062A\u0628",
+              imageType: "novel_cover",
+              novelId: novel.id,
+              novelTitle: novel.title,
+              reason: check.reason
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("[Moderation] Background sweep error:", err);
+    } finally {
+      backgroundSweepRunning = false;
+    }
+  })();
 }
 
 // api-server/src/routes/upload.ts
@@ -1479,8 +1634,46 @@ var sanitizeUser = (user) => {
     role: isAdminEmail(user.email) ? "admin" : "user"
   };
 };
+async function moderateUserRecordIfNeeded(user, extraApiKey) {
+  if (!user) return { user, moderationNotice: void 0 };
+  let updatedUser = { ...user };
+  let moderationNotice;
+  if (updatedUser.photoURL && !isImageAlreadyVerifiedClean(updatedUser.photoURL)) {
+    const modRes = await enforceImageModeration({
+      userUid: updatedUser.uid,
+      displayName: updatedUser.displayName,
+      username: updatedUser.username,
+      imageUrl: updatedUser.photoURL,
+      imageType: "avatar",
+      extraApiKey
+    });
+    if (modRes.isProhibited) {
+      updatedUser.photoURL = BLACK_REPLACEMENT_IMAGE;
+      await syncBlackAvatarAcrossUserContent(updatedUser.uid);
+      moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+    }
+  }
+  if (updatedUser.bannerURL && !isImageAlreadyVerifiedClean(updatedUser.bannerURL)) {
+    const modRes = await enforceImageModeration({
+      userUid: updatedUser.uid,
+      displayName: updatedUser.displayName,
+      username: updatedUser.username,
+      imageUrl: updatedUser.bannerURL,
+      imageType: "banner",
+      extraApiKey
+    });
+    if (modRes.isProhibited) {
+      updatedUser.bannerURL = BLACK_REPLACEMENT_IMAGE;
+      await db.update(usersTable).set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm3.eq)(usersTable.uid, updatedUser.uid));
+      moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+    }
+  }
+  return { user: updatedUser, moderationNotice };
+}
 router4.get("/users", async (req, res) => {
   try {
+    const extraApiKey = req.headers["x-gemini-api-key"] || "";
+    triggerBackgroundModerationSweep(extraApiKey);
     const { q } = req.query;
     if (q) {
       const results2 = await db.select().from(usersTable).where(
@@ -1498,9 +1691,11 @@ router4.get("/users", async (req, res) => {
 router4.get("/users/by-username/:username", async (req, res) => {
   try {
     const { username } = req.params;
+    const extraApiKey = req.headers["x-gemini-api-key"] || "";
     const rows = await db.select().from(usersTable).where((0, import_drizzle_orm3.ilike)(usersTable.username, username.trim().toLowerCase())).limit(1);
     if (!rows.length) return res.status(404).json({ error: "User not found" });
-    res.json(sanitizeUser(rows[0]));
+    const { user: moderatedUser } = await moderateUserRecordIfNeeded(rows[0], extraApiKey);
+    res.json(sanitizeUser(moderatedUser));
   } catch (e) {
     req.log.error(e);
     res.status(500).json({ error: e.message });
@@ -1509,6 +1704,7 @@ router4.get("/users/by-username/:username", async (req, res) => {
 router4.get("/users/:uid", async (req, res) => {
   try {
     const { uid } = req.params;
+    const extraApiKey = req.headers["x-gemini-api-key"] || "";
     let rows = await db.select().from(usersTable).where((0, import_drizzle_orm3.eq)(usersTable.uid, uid)).limit(1);
     if (!rows.length) {
       rows = await db.select().from(usersTable).where((0, import_drizzle_orm3.ilike)(usersTable.username, uid.toLowerCase())).limit(1);
@@ -1517,7 +1713,14 @@ router4.get("/users/:uid", async (req, res) => {
       rows = await db.select().from(usersTable).where((0, import_drizzle_orm3.ilike)(usersTable.email, uid.toLowerCase())).limit(1);
     }
     if (!rows.length) return res.status(404).json({ error: "User not found" });
-    res.json(sanitizeUser(rows[0]));
+    if (isAdminEmail(rows[0].email) && extraApiKey) {
+      await saveServerModerationKey(extraApiKey);
+    }
+    const { user: moderatedUser, moderationNotice } = await moderateUserRecordIfNeeded(rows[0], extraApiKey);
+    res.json({
+      ...sanitizeUser(moderatedUser),
+      ...moderationNotice ? { moderationNotice } : {}
+    });
   } catch (e) {
     req.log.error(e);
     res.status(500).json({ error: e.message });
@@ -1528,6 +1731,9 @@ router4.post("/users", async (req, res) => {
     const data = { ...req.body };
     if (!data.uid) return res.status(400).json({ error: "uid required" });
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
+    if (isAdminEmail(data.email) && extraApiKey) {
+      await saveServerModerationKey(extraApiKey);
+    }
     let moderationNotice;
     const existingByUid = await db.select().from(usersTable).where((0, import_drizzle_orm3.eq)(usersTable.uid, data.uid)).limit(1);
     if (existingByUid.length) {
@@ -1549,9 +1755,11 @@ router4.post("/users", async (req, res) => {
         if (modRes.isProhibited) moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
       }
       const updated = await db.update(usersTable).set(safeUpdate).where((0, import_drizzle_orm3.eq)(usersTable.uid, data.uid)).returning();
+      const { user: moderatedUser, moderationNotice: existingNotice } = await moderateUserRecordIfNeeded(updated[0], extraApiKey);
+      const finalNotice = moderationNotice || existingNotice;
       return res.json({
-        ...sanitizeUser(updated[0]),
-        ...moderationNotice ? { moderationNotice } : {}
+        ...sanitizeUser(moderatedUser),
+        ...finalNotice ? { moderationNotice: finalNotice } : {}
       });
     }
     if (data.email) {
@@ -1682,6 +1890,9 @@ router4.put("/users/:uid", async (req, res) => {
     }
     const existingRows = await db.select().from(usersTable).where((0, import_drizzle_orm3.eq)(usersTable.uid, uid)).limit(1);
     const existingTargetUser = existingRows[0];
+    if ((isAdminEmail(adminEmail) || isAdminEmail(existingTargetUser?.email) || isAdminEmail(data.email)) && extraApiKey) {
+      await saveServerModerationKey(extraApiKey);
+    }
     if (data.role) {
       const email = existingTargetUser?.email;
       if (!isAdminEmail(email)) {
@@ -1792,6 +2003,8 @@ var import_drizzle_orm4 = require("drizzle-orm");
 var router5 = (0, import_express5.Router)();
 router5.get("/novels", async (req, res) => {
   try {
+    const extraApiKey = req.headers["x-gemini-api-key"] || "";
+    triggerBackgroundModerationSweep(extraApiKey);
     const { authorUid, status, language } = req.query;
     let q = db.select().from(novelsTable).orderBy((0, import_drizzle_orm4.desc)(novelsTable.updatedAt));
     const conditions = [];
@@ -1812,13 +2025,33 @@ router5.get("/novels", async (req, res) => {
 });
 router5.get("/novels/:id", async (req, res) => {
   try {
+    const extraApiKey = req.headers["x-gemini-api-key"] || "";
     const rows = await db.select().from(novelsTable).where((0, import_drizzle_orm4.eq)(novelsTable.id, req.params.id)).limit(1);
     if (!rows.length) return res.status(404).json({ error: "Novel not found" });
-    const novel = rows[0];
+    let novel = rows[0];
+    let moderationNotice;
+    if (novel.coverImage && !isImageAlreadyVerifiedClean(novel.coverImage)) {
+      const modRes = await enforceImageModeration({
+        userUid: novel.authorUid,
+        displayName: novel.authorName || "\u0643\u0627\u062A\u0628",
+        imageUrl: novel.coverImage,
+        imageType: "novel_cover",
+        novelId: novel.id,
+        novelTitle: novel.title,
+        extraApiKey
+      });
+      if (modRes.isProhibited) {
+        novel = { ...novel, coverImage: BLACK_REPLACEMENT_IMAGE };
+        moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+        await db.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm4.eq)(novelsTable.id, novel.id)).catch(() => {
+        });
+      }
+    }
     res.json({
       ...novel,
       title: sanitizeIslamicContent(novel.title),
-      summary: sanitizeIslamicContent(novel.summary || "")
+      summary: sanitizeIslamicContent(novel.summary || ""),
+      ...moderationNotice ? { moderationNotice } : {}
     });
   } catch (e) {
     req.log.error(e);
@@ -2850,6 +3083,42 @@ init_src();
 init_schema();
 var import_drizzle_orm14 = require("drizzle-orm");
 var router15 = (0, import_express15.Router)();
+router15.get("/admin/moderation-status", async (_req, res) => {
+  try {
+    const status = await getServerModerationStatus();
+    res.json(status);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+router15.post("/admin/moderation-key", async (req, res) => {
+  try {
+    const { adminEmail, apiKey, runSweep } = req.body;
+    if (!isAdminEmail2(adminEmail)) {
+      return res.status(403).json({
+        error: "\u0645\u0645\u0646\u0648\u0639: \u0647\u0630\u0647 \u0627\u0644\u0635\u0644\u0627\u062D\u064A\u0629 \u0645\u062D\u0635\u0648\u0631\u0629 \u062D\u0635\u0631\u0627\u064B \u0628\u0627\u0644\u0645\u062F\u064A\u0631 ahmad.meshaal.2040@gmail.com \u0641\u0642\u0637"
+      });
+    }
+    if (!apiKey || apiKey.trim().length < 15) {
+      return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0635\u062D\u064A\u062D" });
+    }
+    const ok = await saveServerModerationKey(apiKey);
+    if (!ok) {
+      return res.status(400).json({ error: "\u062A\u0639\u0630\u0631 \u062D\u0641\u0638 \u0627\u0644\u0645\u0641\u062A\u0627\u062D" });
+    }
+    if (runSweep) {
+      triggerBackgroundModerationSweep(apiKey);
+    }
+    res.json({
+      success: true,
+      hasKey: true,
+      message: "\u062A\u0645 \u0631\u0628\u0637 \u0648\u062A\u0641\u0639\u064A\u0644 \u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0631\u0642\u0627\u0628\u0629 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A\u0629 \u0639\u0644\u0649 \u0627\u0644\u0633\u064A\u0631\u0641\u0631 \u0644\u062C\u0645\u064A\u0639 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645\u064A\u0646 \u0628\u0646\u062C\u0627\u062D \u2713"
+    });
+  } catch (e) {
+    req.log.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
 router15.post("/admin/moderate-user-image", async (req, res) => {
   try {
     const { adminEmail, targetUid, imageType = "avatar", novelId, reason } = req.body;
@@ -2906,14 +3175,25 @@ router15.post("/admin/scan-all-images", async (req, res) => {
         error: "\u0645\u0645\u0646\u0648\u0639: \u0647\u0630\u0647 \u0627\u0644\u0635\u0644\u0627\u062D\u064A\u0629 \u0645\u062D\u0635\u0648\u0631\u0629 \u062D\u0635\u0631\u0627\u064B \u0628\u0627\u0644\u0645\u062F\u064A\u0631 ahmad.meshaal.2040@gmail.com \u0641\u0642\u0637"
       });
     }
+    if (extraApiKey && extraApiKey.trim().length >= 15) {
+      await saveServerModerationKey(extraApiKey);
+    }
+    const modStatus = await getServerModerationStatus();
+    if (!modStatus.hasKey && (!extraApiKey || extraApiKey.trim().length < 15)) {
+      return res.status(400).json({
+        error: "\u26A0\uFE0F \u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0641\u062A\u0627\u062D Google Gemini \u0645\u0641\u0639\u0651\u0644 \u0639\u0644\u0649 \u0627\u0644\u0633\u064A\u0631\u0641\u0631 \u0644\u0641\u062D\u0635 \u0627\u0644\u0635\u0648\u0631! \u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Gemini \u0627\u0644\u062E\u0627\u0635 \u0628\u0643 \u0641\u064A \u0635\u0641\u062D\u0629 \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A \u062B\u0645 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629."
+      });
+    }
     const allUsers = await db.select().from(usersTable);
     const allNovels = await db.select().from(novelsTable);
     let scannedImages = 0;
+    let aiVerifiedCount = 0;
     const replacements = [];
     for (const user of allUsers) {
       if (user.photoURL && !isBlackReplacementImage(user.photoURL) && user.photoURL.trim().length >= 20) {
         scannedImages++;
         const check = await inspectImageForViolation(user.photoURL, extraApiKey);
+        if (check.checked) aiVerifiedCount++;
         if (check.isProhibited) {
           await syncBlackAvatarAcrossUserContent(user.uid);
           await sendModerationNotices({
@@ -2935,6 +3215,7 @@ router15.post("/admin/scan-all-images", async (req, res) => {
       if (user.bannerURL && !isBlackReplacementImage(user.bannerURL) && user.bannerURL.trim().length >= 20) {
         scannedImages++;
         const check = await inspectImageForViolation(user.bannerURL, extraApiKey);
+        if (check.checked) aiVerifiedCount++;
         if (check.isProhibited) {
           await db.update(usersTable).set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm14.eq)(usersTable.uid, user.uid));
           await sendModerationNotices({
@@ -2958,6 +3239,7 @@ router15.post("/admin/scan-all-images", async (req, res) => {
       if (novel.coverImage && !isBlackReplacementImage(novel.coverImage) && novel.coverImage.trim().length >= 20) {
         scannedImages++;
         const check = await inspectImageForViolation(novel.coverImage, extraApiKey);
+        if (check.checked) aiVerifiedCount++;
         if (check.isProhibited) {
           await db.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm14.eq)(novelsTable.id, novel.id));
           await sendModerationNotices({
@@ -2983,9 +3265,10 @@ router15.post("/admin/scan-all-images", async (req, res) => {
       scannedUsers: allUsers.length,
       scannedNovels: allNovels.length,
       scannedImages,
+      aiVerifiedCount,
       replacedCount: replacements.length,
       replacements,
-      message: replacements.length > 0 ? `\u062A\u0645 \u0641\u062D\u0635 ${scannedImages} \u0635\u0648\u0631\u0629\u060C \u0648\u0631\u0635\u062F \u0648\u0627\u0633\u062A\u0628\u062F\u0627\u0644 ${replacements.length} \u0635\u0648\u0631\u0629 \u0645\u062E\u0627\u0644\u0641\u0629 \u0628\u0635\u0648\u0631\u0629 \u0633\u0648\u062F\u0627\u0621 \u0648\u0625\u0634\u0639\u0627\u0631 \u0623\u0635\u062D\u0627\u0628\u0647\u0627.` : `\u062A\u0645 \u0641\u062D\u0635 ${scannedImages} \u0635\u0648\u0631\u0629 \u0628\u0646\u062C\u0627\u062D\u060C \u0648\u062C\u0645\u064A\u0639 \u0627\u0644\u0635\u0648\u0631 \u0645\u0644\u062A\u0632\u0645\u0629 \u0648\u0644\u0627 \u062A\u0648\u062C\u062F \u0645\u062E\u0627\u0644\u0641\u0627\u062A.`
+      message: replacements.length > 0 ? `\u062A\u0645 \u0641\u062D\u0635 ${scannedImages} \u0635\u0648\u0631\u0629 (\u062A\u062D\u0644\u064A\u0644 \u0630\u0643\u064A: ${aiVerifiedCount})\u060C \u0648\u0627\u0633\u062A\u0628\u062F\u0627\u0644 ${replacements.length} \u0635\u0648\u0631\u0629 \u0645\u062E\u0627\u0644\u0641\u0629 \u0628\u0635\u0648\u0631\u0629 \u0633\u0648\u062F\u0627\u0621 \u0648\u0625\u0634\u0639\u0627\u0631 \u0623\u0635\u062D\u0627\u0628\u0647\u0627.` : aiVerifiedCount === 0 && scannedImages > 0 ? `\u062A\u0639\u0630\u0631 \u062A\u062D\u0644\u064A\u0644 \u0627\u0644\u0635\u0648\u0631 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A (\u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0635\u0644\u0627\u062D\u064A\u0629 \u0645\u0641\u062A\u0627\u062D Gemini \u0627\u0644\u062E\u0627\u0635 \u0628\u0643 \u0641\u064A \u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A).` : `\u062A\u0645 \u0641\u062D\u0635 ${scannedImages} \u0635\u0648\u0631\u0629 \u0628\u0646\u062C\u0627\u062D (${aiVerifiedCount} \u0635\u0648\u0631\u0629 \u062A\u0645 \u0641\u062D\u0635\u0647\u0627 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A)\u060C \u0648\u062C\u0645\u064A\u0639\u0647\u0627 \u0645\u0644\u062A\u0632\u0645\u0629.`
     });
   } catch (e) {
     req.log.error(e);

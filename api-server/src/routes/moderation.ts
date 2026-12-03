@@ -10,10 +10,69 @@ import {
   inspectImageForViolation,
   sendModerationNotices,
   syncBlackAvatarAcrossUserContent,
+  saveServerModerationKey,
+  getServerModerationStatus,
+  triggerBackgroundModerationSweep,
   type ModeratedImageType,
 } from "../lib/imageModeration";
 
 const router = Router();
+
+/**
+ * GET /admin/moderation-status
+ * Checks whether the server currently has an active Gemini Vision API key for automatic image moderation.
+ */
+router.get("/admin/moderation-status", async (_req, res) => {
+  try {
+    const status = await getServerModerationStatus();
+    res.json(status);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/**
+ * POST /admin/moderation-key
+ * Allows admin (ahmad.meshaal.2040@gmail.com) to save/sync their Gemini API key to the server database
+ * so automatic Sharia image moderation works for ALL users on all devices.
+ */
+router.post("/admin/moderation-key", async (req, res) => {
+  try {
+    const { adminEmail, apiKey, runSweep } = req.body as {
+      adminEmail?: string;
+      apiKey?: string;
+      runSweep?: boolean;
+    };
+
+    if (!isAdminEmail(adminEmail)) {
+      return res.status(403).json({
+        error: "ممنوع: هذه الصلاحية محصورة حصراً بالمدير ahmad.meshaal.2040@gmail.com فقط",
+      });
+    }
+
+    if (!apiKey || apiKey.trim().length < 15) {
+      return res.status(400).json({ error: "يرجى إدخال مفتاح Google Gemini صحيح" });
+    }
+
+    const ok = await saveServerModerationKey(apiKey);
+    if (!ok) {
+      return res.status(400).json({ error: "تعذر حفظ المفتاح" });
+    }
+
+    if (runSweep) {
+      triggerBackgroundModerationSweep(apiKey);
+    }
+
+    res.json({
+      success: true,
+      hasKey: true,
+      message: "تم ربط وتفعيل مفتاح الرقابة التلقائية على السيرفر لجميع المستخدمين بنجاح ✓",
+    });
+  } catch (e: any) {
+    req.log.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
 
 /**
  * POST /admin/moderate-user-image
@@ -116,10 +175,23 @@ router.post("/admin/scan-all-images", async (req, res) => {
       });
     }
 
+    if (extraApiKey && extraApiKey.trim().length >= 15) {
+      await saveServerModerationKey(extraApiKey);
+    }
+
+    const modStatus = await getServerModerationStatus();
+    if (!modStatus.hasKey && (!extraApiKey || extraApiKey.trim().length < 15)) {
+      return res.status(400).json({
+        error:
+          "⚠️ لا يوجد مفتاح Google Gemini مفعّل على السيرفر لفحص الصور! يرجى إدخال مفتاح Gemini الخاص بك في صفحة الإعدادات ثم إعادة المحاولة.",
+      });
+    }
+
     const allUsers = await db.select().from(usersTable);
     const allNovels = await db.select().from(novelsTable);
 
     let scannedImages = 0;
+    let aiVerifiedCount = 0;
     const replacements: Array<{
       uid: string;
       displayName: string;
@@ -133,6 +205,7 @@ router.post("/admin/scan-all-images", async (req, res) => {
       if (user.photoURL && !isBlackReplacementImage(user.photoURL) && user.photoURL.trim().length >= 20) {
         scannedImages++;
         const check = await inspectImageForViolation(user.photoURL, extraApiKey);
+        if (check.checked) aiVerifiedCount++;
         if (check.isProhibited) {
           await syncBlackAvatarAcrossUserContent(user.uid);
           await sendModerationNotices({
@@ -155,6 +228,7 @@ router.post("/admin/scan-all-images", async (req, res) => {
       if (user.bannerURL && !isBlackReplacementImage(user.bannerURL) && user.bannerURL.trim().length >= 20) {
         scannedImages++;
         const check = await inspectImageForViolation(user.bannerURL, extraApiKey);
+        if (check.checked) aiVerifiedCount++;
         if (check.isProhibited) {
           await db
             .update(usersTable)
@@ -182,6 +256,7 @@ router.post("/admin/scan-all-images", async (req, res) => {
       if (novel.coverImage && !isBlackReplacementImage(novel.coverImage) && novel.coverImage.trim().length >= 20) {
         scannedImages++;
         const check = await inspectImageForViolation(novel.coverImage, extraApiKey);
+        if (check.checked) aiVerifiedCount++;
         if (check.isProhibited) {
           await db
             .update(novelsTable)
@@ -211,12 +286,15 @@ router.post("/admin/scan-all-images", async (req, res) => {
       scannedUsers: allUsers.length,
       scannedNovels: allNovels.length,
       scannedImages,
+      aiVerifiedCount,
       replacedCount: replacements.length,
       replacements,
       message:
         replacements.length > 0
-          ? `تم فحص ${scannedImages} صورة، ورصد واستبدال ${replacements.length} صورة مخالفة بصورة سوداء وإشعار أصحابها.`
-          : `تم فحص ${scannedImages} صورة بنجاح، وجميع الصور ملتزمة ولا توجد مخالفات.`,
+          ? `تم فحص ${scannedImages} صورة (تحليل ذكي: ${aiVerifiedCount})، واستبدال ${replacements.length} صورة مخالفة بصورة سوداء وإشعار أصحابها.`
+          : aiVerifiedCount === 0 && scannedImages > 0
+            ? `تعذر تحليل الصور بالذكاء الاصطناعي (يرجى التحقق من صلاحية مفتاح Gemini الخاص بك في الإعدادات).`
+            : `تم فحص ${scannedImages} صورة بنجاح (${aiVerifiedCount} صورة تم فحصها بالذكاء الاصطناعي)، وجميعها ملتزمة.`,
     });
   } catch (e: any) {
     req.log.error(e);
@@ -225,4 +303,3 @@ router.post("/admin/scan-all-images", async (req, res) => {
 });
 
 export default router;
-

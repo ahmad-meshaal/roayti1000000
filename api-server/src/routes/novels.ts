@@ -6,6 +6,8 @@ import { sanitizeIslamicContent } from '../lib/sanitizer';
 import {
   enforceImageModeration,
   isBlackReplacementImage,
+  isImageAlreadyVerifiedClean,
+  triggerBackgroundModerationSweep,
   BLACK_REPLACEMENT_IMAGE,
   USER_MODERATION_REMOVAL_MESSAGE,
 } from '../lib/imageModeration';
@@ -14,6 +16,9 @@ const router = Router();
 
 router.get('/novels', async (req, res) => {
   try {
+    const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
+    triggerBackgroundModerationSweep(extraApiKey);
+
     const { authorUid, status, language } = req.query as Record<string, string>;
     let q = db.select().from(novelsTable).orderBy(desc(novelsTable.updatedAt));
     const conditions = [];
@@ -37,13 +42,38 @@ router.get('/novels', async (req, res) => {
 
 router.get('/novels/:id', async (req, res) => {
   try {
+    const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
     const rows = await db.select().from(novelsTable).where(eq(novelsTable.id, req.params.id)).limit(1);
     if (!rows.length) return res.status(404).json({ error: 'Novel not found' });
-    const novel = rows[0];
+    let novel = rows[0];
+    let moderationNotice: string | undefined;
+
+    if (novel.coverImage && !isImageAlreadyVerifiedClean(novel.coverImage)) {
+      const modRes = await enforceImageModeration({
+        userUid: novel.authorUid,
+        displayName: novel.authorName || 'كاتب',
+        imageUrl: novel.coverImage,
+        imageType: 'novel_cover',
+        novelId: novel.id,
+        novelTitle: novel.title,
+        extraApiKey,
+      });
+      if (modRes.isProhibited) {
+        novel = { ...novel, coverImage: BLACK_REPLACEMENT_IMAGE };
+        moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+        await db
+          .update(novelsTable)
+          .set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
+          .where(eq(novelsTable.id, novel.id))
+          .catch(() => {});
+      }
+    }
+
     res.json({
       ...novel,
       title: sanitizeIslamicContent(novel.title),
       summary: sanitizeIslamicContent(novel.summary || ''),
+      ...(moderationNotice ? { moderationNotice } : {}),
     });
   } catch (e: any) {
     req.log.error(e);

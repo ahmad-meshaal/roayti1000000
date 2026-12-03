@@ -1,6 +1,10 @@
 import {
   enforceImageModeration,
   isBlackReplacementImage,
+  isImageAlreadyVerifiedClean,
+  syncBlackAvatarAcrossUserContent,
+  saveServerModerationKey,
+  triggerBackgroundModerationSweep,
   BLACK_REPLACEMENT_IMAGE,
   USER_MODERATION_REMOVAL_MESSAGE,
 } from '../lib/imageModeration';
@@ -37,8 +41,54 @@ const sanitizeUser = (user: any) => {
   };
 };
 
+async function moderateUserRecordIfNeeded(user: any, extraApiKey?: string) {
+  if (!user) return { user, moderationNotice: undefined as string | undefined };
+  let updatedUser = { ...user };
+  let moderationNotice: string | undefined;
+
+  if (updatedUser.photoURL && !isImageAlreadyVerifiedClean(updatedUser.photoURL)) {
+    const modRes = await enforceImageModeration({
+      userUid: updatedUser.uid,
+      displayName: updatedUser.displayName,
+      username: updatedUser.username,
+      imageUrl: updatedUser.photoURL,
+      imageType: 'avatar',
+      extraApiKey,
+    });
+    if (modRes.isProhibited) {
+      updatedUser.photoURL = BLACK_REPLACEMENT_IMAGE;
+      await syncBlackAvatarAcrossUserContent(updatedUser.uid);
+      moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+    }
+  }
+
+  if (updatedUser.bannerURL && !isImageAlreadyVerifiedClean(updatedUser.bannerURL)) {
+    const modRes = await enforceImageModeration({
+      userUid: updatedUser.uid,
+      displayName: updatedUser.displayName,
+      username: updatedUser.username,
+      imageUrl: updatedUser.bannerURL,
+      imageType: 'banner',
+      extraApiKey,
+    });
+    if (modRes.isProhibited) {
+      updatedUser.bannerURL = BLACK_REPLACEMENT_IMAGE;
+      await db
+        .update(usersTable)
+        .set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
+        .where(eq(usersTable.uid, updatedUser.uid));
+      moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+    }
+  }
+
+  return { user: updatedUser, moderationNotice };
+}
+
 router.get('/users', async (req, res) => {
   try {
+    const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
+    triggerBackgroundModerationSweep(extraApiKey);
+
     const { q } = req.query as { q?: string };
     if (q) {
       const results = await db
@@ -61,13 +111,15 @@ router.get('/users', async (req, res) => {
 router.get('/users/by-username/:username', async (req, res) => {
   try {
     const { username } = req.params;
+    const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
     const rows = await db
       .select()
       .from(usersTable)
       .where(ilike(usersTable.username!, username.trim().toLowerCase()))
       .limit(1);
     if (!rows.length) return res.status(404).json({ error: 'User not found' });
-    res.json(sanitizeUser(rows[0]));
+    const { user: moderatedUser } = await moderateUserRecordIfNeeded(rows[0], extraApiKey);
+    res.json(sanitizeUser(moderatedUser));
   } catch (e: any) {
     req.log.error(e);
     res.status(500).json({ error: e.message });
@@ -77,6 +129,7 @@ router.get('/users/by-username/:username', async (req, res) => {
 router.get('/users/:uid', async (req, res) => {
   try {
     const { uid } = req.params;
+    const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
     // Try exact UID first
     let rows = await db.select().from(usersTable).where(eq(usersTable.uid, uid)).limit(1);
 
@@ -91,7 +144,14 @@ router.get('/users/:uid', async (req, res) => {
     }
 
     if (!rows.length) return res.status(404).json({ error: 'User not found' });
-    res.json(sanitizeUser(rows[0]));
+    if (isAdminEmail(rows[0].email) && extraApiKey) {
+      await saveServerModerationKey(extraApiKey);
+    }
+    const { user: moderatedUser, moderationNotice } = await moderateUserRecordIfNeeded(rows[0], extraApiKey);
+    res.json({
+      ...sanitizeUser(moderatedUser),
+      ...(moderationNotice ? { moderationNotice } : {}),
+    });
   } catch (e: any) {
     req.log.error(e);
     res.status(500).json({ error: e.message });
@@ -103,6 +163,9 @@ router.post('/users', async (req, res) => {
     const data = { ...req.body };
     if (!data.uid) return res.status(400).json({ error: 'uid required' });
     const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
+    if (isAdminEmail(data.email) && extraApiKey) {
+      await saveServerModerationKey(extraApiKey);
+    }
     let moderationNotice: string | undefined;
 
     // 1. Check if user already exists by exact UID
@@ -131,9 +194,11 @@ router.post('/users', async (req, res) => {
         .set(safeUpdate)
         .where(eq(usersTable.uid, data.uid))
         .returning();
+      const { user: moderatedUser, moderationNotice: existingNotice } = await moderateUserRecordIfNeeded(updated[0], extraApiKey);
+      const finalNotice = moderationNotice || existingNotice;
       return res.json({
-        ...sanitizeUser(updated[0]),
-        ...(moderationNotice ? { moderationNotice } : {}),
+        ...sanitizeUser(moderatedUser),
+        ...(finalNotice ? { moderationNotice: finalNotice } : {}),
       });
     }
 
@@ -305,6 +370,10 @@ router.put('/users/:uid', async (req, res) => {
 
     const existingRows = await db.select().from(usersTable).where(eq(usersTable.uid, uid)).limit(1);
     const existingTargetUser = existingRows[0];
+
+    if ((isAdminEmail(adminEmail) || isAdminEmail(existingTargetUser?.email) || isAdminEmail(data.email)) && extraApiKey) {
+      await saveServerModerationKey(extraApiKey);
+    }
 
     // Role cannot be updated to admin unless the user's email is an admin email
     if (data.role) {

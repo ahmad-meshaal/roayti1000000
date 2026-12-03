@@ -134,6 +134,12 @@ export const adminModerateUserImage = (data: {
 export const adminScanAllImages = (adminEmail: string) =>
   req<any>('/admin/scan-all-images', { method: 'POST', body: JSON.stringify({ adminEmail }) });
 
+export const getModerationStatus = () =>
+  req<{ hasKey: boolean; source: 'env' | 'database' | 'none' }>('/admin/moderation-status');
+
+export const saveServerModerationKey = (adminEmail: string, apiKey: string, runSweep = false) =>
+  req<any>('/admin/moderation-key', { method: 'POST', body: JSON.stringify({ adminEmail, apiKey, runSweep }) });
+
 // ─── Sitemap ──────────────────────────────────────────────────────────────────
 export const getSitemapData = () => req<any>('/sitemap-data');
 
