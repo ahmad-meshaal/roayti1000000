@@ -13,6 +13,7 @@ import charactersRouter from "./characters";
 import sitemapRouter from "./sitemap";
 import externalApiRouter from "./externalApi";
 import notificationsRouter from "./notifications";
+import moderationRouter from "./moderation";
 
 const router: IRouter = Router();
 
@@ -30,5 +31,6 @@ router.use(charactersRouter);
 router.use(sitemapRouter);
 router.use(externalApiRouter);
 router.use(notificationsRouter);
+router.use(moderationRouter);
 
 export default router;

@@ -1,8 +1,14 @@
 import { Router } from 'express';
 import { db } from '@workspace/db';
-import { novelsTable, likesTable } from '@workspace/db/schema';
+import { novelsTable, likesTable, usersTable } from '@workspace/db/schema';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { sanitizeIslamicContent } from '../lib/sanitizer';
+import {
+  enforceImageModeration,
+  isBlackReplacementImage,
+  BLACK_REPLACEMENT_IMAGE,
+  USER_MODERATION_REMOVAL_MESSAGE,
+} from '../lib/imageModeration';
 
 const router = Router();
 
@@ -48,15 +54,57 @@ router.get('/novels/:id', async (req, res) => {
 router.post('/novels', async (req, res) => {
   try {
     const data = { ...req.body };
+    const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
+    const novelId = data.id || crypto.randomUUID();
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.summary) data.summary = sanitizeIslamicContent(data.summary);
+
+    let moderationNotice: string | undefined;
+    let authorUsername = 'user';
+    let authorDisplayName = data.authorName || 'كاتب';
+
+    if (data.authorUid) {
+      const authorRows = await db
+        .select({ username: usersTable.username, displayName: usersTable.displayName, photoURL: usersTable.photoURL })
+        .from(usersTable)
+        .where(eq(usersTable.uid, data.authorUid))
+        .limit(1);
+      if (authorRows[0]) {
+        authorUsername = authorRows[0].username || 'user';
+        authorDisplayName = authorRows[0].displayName || authorDisplayName;
+        if (isBlackReplacementImage(authorRows[0].photoURL)) {
+          data.authorPhoto = BLACK_REPLACEMENT_IMAGE;
+        }
+      }
+    }
+
+    if (typeof data.coverImage === 'string' && data.coverImage.trim() && !isBlackReplacementImage(data.coverImage)) {
+      const modRes = await enforceImageModeration({
+        userUid: data.authorUid || '',
+        displayName: authorDisplayName,
+        username: authorUsername,
+        imageUrl: data.coverImage,
+        imageType: 'novel_cover',
+        novelId,
+        novelTitle: data.title,
+        extraApiKey,
+      });
+      if (modRes.isProhibited) {
+        data.coverImage = BLACK_REPLACEMENT_IMAGE;
+        moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+      }
+    }
+
     const inserted = await db.insert(novelsTable).values({
-      id: data.id || crypto.randomUUID(),
+      id: novelId,
       ...data,
       createdAt: new Date(),
       updatedAt: new Date(),
     }).returning();
-    res.status(201).json(inserted[0]);
+    res.status(201).json({
+      ...inserted[0],
+      ...(moderationNotice ? { moderationNotice } : {}),
+    });
   } catch (e: any) {
     req.log.error(e);
     res.status(500).json({ error: e.message });
@@ -68,14 +116,54 @@ router.put('/novels/:id', async (req, res) => {
     const data = { ...req.body };
     delete data.id;
     delete data.createdAt;
+    const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.summary) data.summary = sanitizeIslamicContent(data.summary);
+
+    let moderationNotice: string | undefined;
+    if (typeof data.coverImage === 'string' && data.coverImage.trim() && !isBlackReplacementImage(data.coverImage)) {
+      const existingNovels = await db.select().from(novelsTable).where(eq(novelsTable.id, req.params.id)).limit(1);
+      const existingNovel = existingNovels[0];
+      const authorUid = existingNovel?.authorUid || '';
+      let authorUsername = 'user';
+      let authorDisplayName = existingNovel?.authorName || 'كاتب';
+      if (authorUid) {
+        const authorRows = await db
+          .select({ username: usersTable.username, displayName: usersTable.displayName })
+          .from(usersTable)
+          .where(eq(usersTable.uid, authorUid))
+          .limit(1);
+        if (authorRows[0]) {
+          authorUsername = authorRows[0].username || 'user';
+          authorDisplayName = authorRows[0].displayName || authorDisplayName;
+        }
+      }
+
+      const modRes = await enforceImageModeration({
+        userUid: authorUid,
+        displayName: authorDisplayName,
+        username: authorUsername,
+        imageUrl: data.coverImage,
+        imageType: 'novel_cover',
+        novelId: req.params.id,
+        novelTitle: data.title || existingNovel?.title,
+        extraApiKey,
+      });
+      if (modRes.isProhibited) {
+        data.coverImage = BLACK_REPLACEMENT_IMAGE;
+        moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+      }
+    }
+
     const rows = await db.update(novelsTable)
       .set({ ...data, updatedAt: new Date() })
       .where(eq(novelsTable.id, req.params.id))
       .returning();
     if (!rows.length) return res.status(404).json({ error: 'Novel not found' });
-    res.json(rows[0]);
+    res.json({
+      ...rows[0],
+      ...(moderationNotice ? { moderationNotice } : {}),
+    });
   } catch (e: any) {
     req.log.error(e);
     res.status(500).json({ error: e.message });

@@ -4,8 +4,15 @@ const BASE = import.meta.env.VITE_API_URL
 
 async function req<T>(path: string, opts?: RequestInit): Promise<T> {
   const url = `${BASE}${path}`;
+  const customGeminiKey =
+    typeof localStorage !== 'undefined' ? (localStorage.getItem('custom_gemini_api_key') || '').trim() : '';
+  const extraHeaders: Record<string, string> = {};
+  if (customGeminiKey) {
+    extraHeaders['x-gemini-api-key'] = customGeminiKey;
+  }
+
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(opts?.headers || {}) },
+    headers: { 'Content-Type': 'application/json', ...extraHeaders, ...(opts?.headers || {}) },
     ...opts,
   });
   const text = await res.text();
@@ -20,6 +27,10 @@ async function req<T>(path: string, opts?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     throw new Error(data?.error || res.statusText);
+  }
+  if (typeof window !== 'undefined' && data?.moderationNotice) {
+    window.dispatchEvent(new CustomEvent('roayti-moderation-notice', { detail: { message: data.moderationNotice } }));
+    window.dispatchEvent(new Event('roayti-refresh-notifications'));
   }
   return data as T;
 }
@@ -110,6 +121,18 @@ export const sendAdminNotification = (data: {
   type?: string;
   actorName?: string;
 }) => req<any>('/notifications/admin-send', { method: 'POST', body: JSON.stringify(data) });
+
+// ─── Content Moderation (Admin) ──────────────────────────────────────────────
+export const adminModerateUserImage = (data: {
+  adminEmail: string;
+  targetUid: string;
+  imageType: 'avatar' | 'banner' | 'novel_cover';
+  novelId?: string;
+  reason?: string;
+}) => req<any>('/admin/moderate-user-image', { method: 'POST', body: JSON.stringify(data) });
+
+export const adminScanAllImages = (adminEmail: string) =>
+  req<any>('/admin/scan-all-images', { method: 'POST', body: JSON.stringify({ adminEmail }) });
 
 // ─── Sitemap ──────────────────────────────────────────────────────────────────
 export const getSitemapData = () => req<any>('/sitemap-data');

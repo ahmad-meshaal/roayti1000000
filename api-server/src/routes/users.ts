@@ -1,4 +1,9 @@
-import { checkImageForTabarrujAndNotifyAdmin } from '../lib/imageModeration';
+import {
+  enforceImageModeration,
+  isBlackReplacementImage,
+  BLACK_REPLACEMENT_IMAGE,
+  USER_MODERATION_REMOVAL_MESSAGE,
+} from '../lib/imageModeration';
 import { Router } from 'express';
 import { db } from '@workspace/db';
 import {
@@ -97,6 +102,8 @@ router.post('/users', async (req, res) => {
   try {
     const data = { ...req.body };
     if (!data.uid) return res.status(400).json({ error: 'uid required' });
+    const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
+    let moderationNotice: string | undefined;
 
     // 1. Check if user already exists by exact UID
     const existingByUid = await db.select().from(usersTable).where(eq(usersTable.uid, data.uid)).limit(1);
@@ -106,14 +113,28 @@ router.post('/users', async (req, res) => {
       if (data.displayName && (!existingByUid[0].displayName || existingByUid[0].displayName === 'كاتب مجهول')) {
         safeUpdate.displayName = data.displayName;
       }
-      if (data.photoURL && !existingByUid[0].photoURL) safeUpdate.photoURL = data.photoURL;
+      if (data.photoURL && !existingByUid[0].photoURL) {
+        const modRes = await enforceImageModeration({
+          userUid: data.uid,
+          displayName: existingByUid[0].displayName || data.displayName,
+          username: existingByUid[0].username || data.username,
+          imageUrl: data.photoURL,
+          imageType: 'avatar',
+          extraApiKey,
+        });
+        safeUpdate.photoURL = modRes.finalUrl;
+        if (modRes.isProhibited) moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+      }
 
       const updated = await db
         .update(usersTable)
         .set(safeUpdate)
         .where(eq(usersTable.uid, data.uid))
         .returning();
-      return res.json(updated[0]);
+      return res.json({
+        ...sanitizeUser(updated[0]),
+        ...(moderationNotice ? { moderationNotice } : {}),
+      });
     }
 
     // 2. Check if user exists by EMAIL (e.g. seeded user logging in with same email but new Clerk UID)
@@ -149,14 +170,28 @@ router.post('/users', async (req, res) => {
           updatedAt: new Date(),
         };
         if (data.displayName) safeUpdate.displayName = data.displayName;
-        if (data.photoURL) safeUpdate.photoURL = data.photoURL;
+        if (data.photoURL && !isBlackReplacementImage(existingByEmail[0].photoURL)) {
+          const modRes = await enforceImageModeration({
+            userUid: newUid,
+            displayName: data.displayName || existingByEmail[0].displayName,
+            username: existingByEmail[0].username || data.username,
+            imageUrl: data.photoURL,
+            imageType: 'avatar',
+            extraApiKey,
+          });
+          safeUpdate.photoURL = modRes.finalUrl;
+          if (modRes.isProhibited) moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+        }
 
         const updated = await db
           .update(usersTable)
           .set(safeUpdate)
           .where(eq(usersTable.uid, oldUid))
           .returning();
-        return res.json(updated[0]);
+        return res.json({
+          ...sanitizeUser(updated[0]),
+          ...(moderationNotice ? { moderationNotice } : {}),
+        });
       }
     }
 
@@ -177,13 +212,43 @@ router.post('/users', async (req, res) => {
     }
     data.username = targetUsername;
 
+    if (data.photoURL && !isBlackReplacementImage(data.photoURL)) {
+      const modRes = await enforceImageModeration({
+        userUid: data.uid,
+        displayName: data.displayName,
+        username: targetUsername,
+        imageUrl: data.photoURL,
+        imageType: 'avatar',
+        extraApiKey,
+      });
+      data.photoURL = modRes.finalUrl;
+      if (modRes.isProhibited) moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+    }
+
+    if (data.bannerURL && !isBlackReplacementImage(data.bannerURL)) {
+      const modRes = await enforceImageModeration({
+        userUid: data.uid,
+        displayName: data.displayName,
+        username: targetUsername,
+        imageUrl: data.bannerURL,
+        imageType: 'banner',
+        extraApiKey,
+      });
+      data.bannerURL = modRes.finalUrl;
+      if (modRes.isProhibited) moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+    }
+
     const inserted = await db.insert(usersTable).values({
       ...data,
+      role: isAdminEmail(data.email) ? 'admin' : 'user',
       createdAt: new Date(),
       updatedAt: new Date(),
     }).returning();
 
-    res.status(201).json(inserted[0]);
+    res.status(201).json({
+      ...sanitizeUser(inserted[0]),
+      ...(moderationNotice ? { moderationNotice } : {}),
+    });
   } catch (e: any) {
     req.log.error(e);
     res.status(500).json({ error: e.message });
@@ -226,6 +291,7 @@ router.put('/users/:uid', async (req, res) => {
     const { adminEmail, currentUserId, ...data } = req.body;
     delete data.uid;
     delete data.createdAt;
+    const extraApiKey = (req.headers['x-gemini-api-key'] as string) || '';
 
     // Strict Admin Authorization Check:
     // If modifying another user's profile, require strictly that requester is ahmad.meshaal.2040@gmail.com
@@ -237,10 +303,12 @@ router.put('/users/:uid', async (req, res) => {
       }
     }
 
+    const existingRows = await db.select().from(usersTable).where(eq(usersTable.uid, uid)).limit(1);
+    const existingTargetUser = existingRows[0];
+
     // Role cannot be updated to admin unless the user's email is an admin email
     if (data.role) {
-      const existingUser = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.uid, uid)).limit(1);
-      const email = existingUser[0]?.email;
+      const email = existingTargetUser?.email;
       if (!isAdminEmail(email)) {
         data.role = 'user';
       }
@@ -276,12 +344,58 @@ router.put('/users/:uid', async (req, res) => {
       data.username = cleanUsername;
     }
 
+    // Enforce Sharia & Islamic morals moderation on avatar and banner images
+    let moderationNotice: string | undefined;
+    let avatarReplacedWithBlack = false;
+
+    if (typeof data.photoURL === 'string' && data.photoURL.trim() && !isBlackReplacementImage(data.photoURL)) {
+      const modRes = await enforceImageModeration({
+        userUid: uid,
+        displayName: data.displayName || existingTargetUser?.displayName || 'مستخدم',
+        username: data.username || existingTargetUser?.username || 'user',
+        imageUrl: data.photoURL,
+        imageType: 'avatar',
+        extraApiKey,
+      });
+      if (modRes.isProhibited) {
+        data.photoURL = BLACK_REPLACEMENT_IMAGE;
+        avatarReplacedWithBlack = true;
+        moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+      }
+    } else if (data.photoURL === BLACK_REPLACEMENT_IMAGE) {
+      avatarReplacedWithBlack = true;
+    }
+
+    if (typeof data.bannerURL === 'string' && data.bannerURL.trim() && !isBlackReplacementImage(data.bannerURL)) {
+      const modRes = await enforceImageModeration({
+        userUid: uid,
+        displayName: data.displayName || existingTargetUser?.displayName || 'مستخدم',
+        username: data.username || existingTargetUser?.username || 'user',
+        imageUrl: data.bannerURL,
+        imageType: 'banner',
+        extraApiKey,
+      });
+      if (modRes.isProhibited) {
+        data.bannerURL = BLACK_REPLACEMENT_IMAGE;
+        moderationNotice = USER_MODERATION_REMOVAL_MESSAGE;
+      }
+    }
+
     const rows = await db.update(usersTable)
       .set({ ...data, updatedAt: new Date() })
       .where(eq(usersTable.uid, uid))
       .returning();
     if (!rows.length) return res.status(404).json({ error: 'User not found' });
-    res.json(sanitizeUser(rows[0]));
+
+    if (avatarReplacedWithBlack) {
+      await db.update(novelsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where(eq(novelsTable.authorUid, uid)).catch(() => {});
+      await db.update(commentsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where(eq(commentsTable.authorUid, uid)).catch(() => {});
+    }
+
+    res.json({
+      ...sanitizeUser(rows[0]),
+      ...(moderationNotice ? { moderationNotice } : {}),
+    });
   } catch (e: any) {
     req.log.error(e);
     if (e.code === '23505' || e.message?.includes('users_username_unique')) {

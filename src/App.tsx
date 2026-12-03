@@ -196,6 +196,7 @@ import {
   Send,
   Upload,
   Code,
+  ShieldAlert,
 } from 'lucide-react';
 import { motion, AnimatePresence } from './lib/motion';
 import Markdown from 'react-markdown';
@@ -812,6 +813,26 @@ const ProfileView = ({
     }
   };
 
+  const handleAdminRemoveViolatingImage = async (imageType: 'avatar' | 'banner') => {
+    if (!isAdmin) return;
+    try {
+      const res = await api.adminModerateUserImage({
+        adminEmail: effectiveEmail || 'ahmad.meshaal.2040@gmail.com',
+        targetUid: uid,
+        imageType,
+      });
+      if (res?.replacementUrl) {
+        setProfile(prev => prev ? {
+          ...prev,
+          ...(imageType === 'banner' ? { bannerURL: res.replacementUrl } : { photoURL: res.replacementUrl })
+        } : prev);
+      }
+      showToast(res?.message || 'تم استبدال الصورة المخالفة بصورة سوداء وإرسال تنبيه للعميل', 'success');
+    } catch (err: any) {
+      showToast('فشل في تنفيذ الإجراء الرقابي: ' + (err.message || 'خطأ'), 'error');
+    }
+  };
+
   const handleDeleteUser = async () => {
     if (!isAdmin || !currentUserId) return;
     if (confirm("هل أنت متأكد من رغبتك في حذف هذا الحساب نهائياً؟ هذا الإجراء لا يمكن التراجع عنه.")) {
@@ -1071,6 +1092,24 @@ const ProfileView = ({
                 >
                   <BookOpen size={14} />
                   <span>مكتبة وروايات الحساب (شامل المسودات)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAdminRemoveViolatingImage('avatar')}
+                  className="text-xs bg-red-600 hover:bg-red-700 text-white font-bold px-3.5 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
+                  title="استبدال الصورة الشخصية بصورة سوداء وإرسال رسالة المخالفة للعميل"
+                >
+                  <ShieldAlert size={14} />
+                  <span>إزالة الصورة المخالفة (سوداء)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAdminRemoveViolatingImage('banner')}
+                  className="text-xs bg-rose-700 hover:bg-rose-800 text-white font-bold px-3.5 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
+                  title="استبدال البانر بصورة سوداء وإرسال رسالة المخالفة للعميل"
+                >
+                  <ShieldAlert size={14} />
+                  <span>إزالة البانر المخالف (أسود)</span>
                 </button>
               </div>
               <div className="flex gap-1 flex-wrap justify-center">
@@ -2123,8 +2162,20 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
 
   const showToast = (message: string, type: 'success' | 'error' = 'success') => {
     setToast({ message, type });
-    setTimeout(() => setToast(null), 3000);
+    const duration = message.includes('الشريعة') || (type === 'error' && message.length > 50) ? 7500 : 3000;
+    setTimeout(() => setToast(null), duration);
   };
+
+  useEffect(() => {
+    const onModerationNotice = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.message) {
+        showToast(detail.message, 'error');
+      }
+    };
+    window.addEventListener('roayti-moderation-notice', onModerationNotice);
+    return () => window.removeEventListener('roayti-moderation-notice', onModerationNotice);
+  }, []);
   const [selectedNovel, setSelectedNovel] = useState<Novel | null>(null);
   const [selectedChapter, setSelectedChapter] = useState<Chapter | null>(null);
   const [selectedProfileUid, setSelectedProfileUid] = useState<string | null>(null);
@@ -3232,6 +3283,12 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
               isAuthor={effectiveUserId === selectedNovel.authorUid}
               isAdmin={isAdmin}
               profile={userProfile}
+              effectiveEmail={effectiveEmail}
+              onNovelUpdate={(updated) => {
+                setSelectedNovel(updated);
+                setNovels(prev => prev.map(n => n.id === updated.id ? { ...n, ...updated } : n));
+                setPublicNovels(prev => prev.map(n => n.id === updated.id ? { ...n, ...updated } : n));
+              }}
               onEditChapter={(ch) => {
                 setSelectedChapter(ch);
                 setView('editor');
@@ -3370,7 +3427,7 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
                     try {
                       const compressed = await resizeAndCompressImage(photoURL, 400, 400, 0.7);
                       try {
-                        photoURL = await uploadBase64Image(compressed, `avatars/${effectiveUserId!}.png`);
+                        photoURL = await uploadBase64Image(compressed, `avatars/${effectiveUserId!}.png`, effectiveUserId!);
                       } catch {
                         photoURL = compressed;
                       }
@@ -3382,7 +3439,7 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
                   let bannerURL = data.bannerURL;
                   if (bannerURL && bannerURL.startsWith('data:image/')) {
                     const compressedBanner = await resizeAndCompressImage(bannerURL, 2048, 576, 0.8);
-                    bannerURL = await uploadBase64Image(compressedBanner, `banners/${effectiveUserId!}.jpg`);
+                    bannerURL = await uploadBase64Image(compressedBanner, `banners/${effectiveUserId!}.jpg`, effectiveUserId!);
                   }
 
                   const updateData = {
@@ -3393,6 +3450,7 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
 
                   const updatedUser = await api.updateUser(effectiveUserId!, updateData);
                   setUserProfile(prev => prev ? { ...prev, ...updateData, ...(updatedUser || {}) } : prev);
+                  return updatedUser;
                 } catch (e: any) {
                   showToast('فشل في تحديث الملف الشخصي: ' + (e.message || e), 'error');
                   throw e;
@@ -3682,11 +3740,13 @@ const MostReadView = ({
 
 // --- Sub-Components ---
 
-const NovelDetail = ({ novel, isAuthor, isAdmin, profile, onEditChapter, onManageCharacters, onDeleteNovel, setView, showToast, onAddToLibrary, onRemoveFromLibrary, isInLibrary, isPro, userProfile, currentUserId }: { 
+const NovelDetail = ({ novel, isAuthor, isAdmin, profile, effectiveEmail, onNovelUpdate, onEditChapter, onManageCharacters, onDeleteNovel, setView, showToast, onAddToLibrary, onRemoveFromLibrary, isInLibrary, isPro, userProfile, currentUserId }: { 
   novel: Novel, 
   isAuthor: boolean,
   isAdmin: boolean,
   profile: UserProfile | null,
+  effectiveEmail?: string,
+  onNovelUpdate?: (updated: Novel) => void,
   onEditChapter: (ch: Chapter) => void, 
   onManageCharacters: () => void,
   onDeleteNovel: () => void,
@@ -3801,7 +3861,13 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, onEditChapter, onManag
       }
 
       if (coverUrl) {
-        await api.updateNovel(novel.id, { coverImage: coverUrl });
+        const updatedNovel = await api.updateNovel(novel.id, { coverImage: coverUrl });
+        if (updatedNovel && onNovelUpdate) {
+          onNovelUpdate({ ...novel, ...updatedNovel });
+        }
+        if (!updatedNovel?.moderationNotice) {
+          showToast('تم تحديث غلاف الرواية بنجاح', 'success');
+        }
       }
     } catch (e: any) {
       showToast(`${t('error_uploading_cover', 'حدث خطأ أثناء رفع الغلاف:')} ${e.message}`, 'error');
@@ -4157,9 +4223,30 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, onEditChapter, onManag
 
   const updateNovelSettings = async (field: string, value: string) => {
     try {
-      await api.updateNovel(novel.id, { [field]: value });
+      const updatedNovel = await api.updateNovel(novel.id, { [field]: value });
+      if (updatedNovel && onNovelUpdate) {
+        onNovelUpdate({ ...novel, ...updatedNovel });
+      }
     } catch (e: any) {
       showToast('فشل في تحديث الإعدادات: ' + e.message, 'error');
+    }
+  };
+
+  const handleAdminRemoveViolatingCover = async () => {
+    if (!isAdmin) return;
+    try {
+      const res = await api.adminModerateUserImage({
+        adminEmail: effectiveEmail || 'ahmad.meshaal.2040@gmail.com',
+        targetUid: novel.authorUid,
+        imageType: 'novel_cover',
+        novelId: novel.id,
+      });
+      if (res?.replacementUrl && onNovelUpdate) {
+        onNovelUpdate({ ...novel, coverImage: res.replacementUrl });
+      }
+      showToast(res?.message || 'تم استبدال الغلاف المخالف بصورة سوداء وإشعار المؤلف', 'success');
+    } catch (e: any) {
+      showToast('فشل في إزالة الغلاف: ' + (e?.message || 'خطأ'), 'error');
     }
   };
 
@@ -4205,9 +4292,14 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, onEditChapter, onManag
     }
 
     try {
-      await api.updateNovel(novel.id, updateData);
+      const updatedNovel = await api.updateNovel(novel.id, updateData);
+      if (updatedNovel && onNovelUpdate) {
+        onNovelUpdate({ ...novel, ...updatedNovel });
+      }
       setShowPublishModal(false);
-      showToast(isPublishing ? 'تم نشر الرواية بنجاح ✓' : 'تم إلغاء النشر', 'success');
+      if (!updatedNovel?.moderationNotice) {
+        showToast(isPublishing ? 'تم نشر الرواية بنجاح ✓' : 'تم إلغاء النشر', 'success');
+      }
     } catch (e: any) {
       showToast('فشل تغيير حالة النشر: ' + (e?.message || 'خطأ غير معروف'), 'error');
     }
@@ -4229,6 +4321,17 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, onEditChapter, onManag
               <Logo size={64} className="opacity-10" />
             )}
           </div>
+          {isAdmin && novel.coverImage && (
+            <button
+              type="button"
+              onClick={handleAdminRemoveViolatingCover}
+              title="إزالة الغلاف المخالف واستبداله بصورة سوداء مع إشعار المؤلف"
+              className="absolute top-2 left-2 bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold px-2.5 py-1 rounded-full shadow-md flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+            >
+              <ShieldAlert size={12} />
+              <span>إزالة غلاف مخالف</span>
+            </button>
+          )}
           {isAuthor && (
             <>
               <input 
@@ -5788,7 +5891,7 @@ const Editor = ({ novel, chapter, onBack, showToast, setConfirmModal, userProfil
   );
 };
 
-const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, onOpenProfile, effectiveEmail }: { profile: UserProfile, onUpdateProfile: (data: any) => Promise<void>, showToast: (msg: string, type?: 'success' | 'error') => void, setView: (v: any) => void, isAdmin: boolean, onOpenProfile?: (uid: string) => void, effectiveEmail?: string }) => {
+const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, onOpenProfile, effectiveEmail }: { profile: UserProfile, onUpdateProfile: (data: any) => Promise<any>, showToast: (msg: string, type?: 'success' | 'error') => void, setView: (v: any) => void, isAdmin: boolean, onOpenProfile?: (uid: string) => void, effectiveEmail?: string }) => {
   const { t, i18n } = useTranslation();
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [username, setUsername] = useState(profile?.username || '');
@@ -5823,6 +5926,22 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
   const [adminNewPhotoUrl, setAdminNewPhotoUrl] = useState('');
   const [adminPhotoUploading, setAdminPhotoUploading] = useState(false);
   const adminFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Admin full platform image moderation scan state
+  const [scanningAllImages, setScanningAllImages] = useState(false);
+  const [scanAllResult, setScanAllResult] = useState<{
+    scannedUsers: number;
+    scannedNovels: number;
+    scannedImages: number;
+    replacedCount: number;
+    message: string;
+    replacements?: Array<{ uid: string; displayName: string; username?: string; imageType: string; novelTitle?: string; reason?: string }>;
+  } | null>(null);
+
+  useEffect(() => {
+    setPhotoURL(profile?.photoURL || '');
+    setBannerURL((profile as any)?.bannerURL || '');
+  }, [profile?.photoURL, (profile as any)?.bannerURL]);
 
   useEffect(() => {
     const trimmed = (username || '').trim().toLowerCase();
@@ -5884,7 +6003,7 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
           localStorage.setItem('custom_gemini_api_key', trimmedKey);
         }
       }
-      await onUpdateProfile({ 
+      const savedUser = await onUpdateProfile({ 
         uid: profile.uid,
         email: profile.email,
         displayName, 
@@ -5896,9 +6015,13 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
         links: links.filter(l => l.title.trim() && l.url.trim()),
         fontFamily
       });
-      setSuccess(true);
-      showToast(t('settings_saved_success', 'تم حفظ التعديلات بنجاح'), 'success');
-      setTimeout(() => setSuccess(false), 3000);
+      if (savedUser?.photoURL !== undefined) setPhotoURL(savedUser.photoURL);
+      if (savedUser?.bannerURL !== undefined) setBannerURL(savedUser.bannerURL);
+      if (!savedUser?.moderationNotice) {
+        setSuccess(true);
+        showToast(t('settings_saved_success', 'تم حفظ التعديلات بنجاح'), 'success');
+        setTimeout(() => setSuccess(false), 3000);
+      }
     } catch (e: any) {
       console.error("Save error:", e);
       const errorMsg = e instanceof Error ? e.message : String(e);
@@ -5997,6 +6120,20 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
     } catch (err: any) {
       showToast('فشل رفع الصورة: ' + (err.message || 'خطأ'), 'error');
       setAdminPhotoUploading(false);
+    }
+  };
+
+  const handleAdminScanAllImages = async () => {
+    setScanningAllImages(true);
+    setScanAllResult(null);
+    try {
+      const res = await api.adminScanAllImages(effectiveEmail || 'ahmad.meshaal.2040@gmail.com');
+      setScanAllResult(res);
+      showToast(res?.message || 'اكتمل فحص الصور بنجاح', 'success');
+    } catch (err: any) {
+      showToast('فشل فحص الصور: ' + (err?.message || 'خطأ'), 'error');
+    } finally {
+      setScanningAllImages(false);
     }
   };
 
@@ -6597,6 +6734,50 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+
+          {/* Section 3: Islamic Sharia & Modesty Auto-Moderation Scanner */}
+          <div className="space-y-4 bg-white p-5 rounded-xl border border-red-200/80 shadow-2xs">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldAlert size={16} className="text-red-600" />
+                <h4 className="font-bold text-sm text-gray-900">٣. نظام الرقابة الشرعية التلقائي وتنظيف الصور المخالفة</h4>
+              </div>
+              <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full">
+                مفعّل تلقائياً ✓
+              </span>
+            </div>
+            <p className="text-xs text-gray-600 leading-relaxed">
+              يقوم النظام تلقائياً عند رفع أو تحديث أي صورة شخصية أو بانر أو غلاف رواية بفحصها، وإذا تضمنت متبرجين أو متبرجات أو أي مخالفة للشريعة والآداب يستبدلها فوراً بصورة سوداء ويرسل رسالة التنبيه الرسمية للعميل.
+            </p>
+            <button
+              type="button"
+              onClick={handleAdminScanAllImages}
+              disabled={scanningAllImages}
+              className="monochrome-button text-xs px-4 py-2.5 rounded-xl !bg-red-600 hover:!bg-red-700 !text-white flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+            >
+              {scanningAllImages ? <RefreshCw size={14} className="animate-spin" /> : <ShieldAlert size={14} />}
+              <span>{scanningAllImages ? 'جاري فحص كافة صور المنصة...' : 'فحص وتنظيف جميع الصور الحالية في المنصة الآن'}</span>
+            </button>
+
+            {scanAllResult && (
+              <div className="p-3 bg-gray-50 rounded-xl border border-gray-200 text-xs space-y-2">
+                <p className="font-bold text-gray-900">{scanAllResult.message}</p>
+                <p className="text-[11px] text-gray-500">
+                  الحسابات المفحوصة: {scanAllResult.scannedUsers} • الروايات: {scanAllResult.scannedNovels} • إجمالي الصور: {scanAllResult.scannedImages} • المستبدلة بسوداء: {scanAllResult.replacedCount}
+                </p>
+                {scanAllResult.replacements && scanAllResult.replacements.length > 0 && (
+                  <div className="space-y-1 pt-1 border-t border-gray-200 max-h-40 overflow-y-auto">
+                    {scanAllResult.replacements.map((r, i) => (
+                      <div key={i} className="text-[11px] text-red-700 flex items-center justify-between gap-2">
+                        <span>• {r.displayName} ({r.imageType === 'novel_cover' ? `غلاف: ${r.novelTitle}` : r.imageType === 'banner' ? 'بانر' : 'صورة شخصية'})</span>
+                        <span className="text-[10px] text-gray-500">{r.reason || 'مخالفة شرعية'}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

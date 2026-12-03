@@ -4,6 +4,10 @@ import { usersTable, novelsTable, chaptersTable } from '@workspace/db/schema';
 import { eq, and, desc, asc } from 'drizzle-orm';
 import crypto from 'crypto';
 import { sanitizeIslamicContent } from '../lib/sanitizer';
+import {
+  enforceImageModeration,
+  isBlackReplacementImage,
+} from '../lib/imageModeration';
 
 const router = Router();
 
@@ -203,7 +207,19 @@ router.post('/external/import', async (req: Request, res: Response) => {
     const novelTitle = sanitizeIslamicContent(novelData.title.trim());
     const novelGenre = novelData.genre || (Array.isArray(novelData.genres) && novelData.genres[0]) || 'drama';
     const novelSummary = sanitizeIslamicContent(novelData.summary || novelData.description || '');
-    const novelCover = novelData.coverImage || novelData.cover || '';
+    let novelCover = novelData.coverImage || novelData.cover || '';
+    if (typeof novelCover === 'string' && novelCover.trim() && !isBlackReplacementImage(novelCover)) {
+      const modRes = await enforceImageModeration({
+        userUid: author.uid,
+        displayName: author.displayName || 'كاتب',
+        username: author.username || 'user',
+        imageUrl: novelCover,
+        imageType: 'novel_cover',
+        novelId,
+        novelTitle,
+      });
+      novelCover = modRes.finalUrl;
+    }
     const novelStatus = (novelData.status === 'published' || novelData.isDraft === false) ? 'published' : 'draft';
     const language = novelData.language || 'ar';
     const violenceLevel = novelData.violenceLevel || 'none';

@@ -9,7 +9,7 @@ import * as api from '../lib/api';
 
 export interface AppNotification {
   id: string;
-  type: 'welcome_weekly' | 'new_follower' | 'novel_milestone' | 'system' | 'admin_message' | 'admin_moderation_alert';
+  type: 'welcome_weekly' | 'new_follower' | 'novel_milestone' | 'system' | 'admin_message' | 'admin_moderation_alert' | 'moderation_notice';
   titleAr: string;
   titleEn: string;
   messageAr: string;
@@ -212,11 +212,21 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
 
   useEffect(() => {
     loadNotifications();
+    const handleRefresh = () => {
+      loadNotifications();
+    };
+    window.addEventListener('roayti-refresh-notifications', handleRefresh);
     // Poll for new admin notifications every 45 seconds if user is logged in
     if (safeUserId) {
       const interval = setInterval(loadNotifications, 45000);
-      return () => clearInterval(interval);
+      return () => {
+        clearInterval(interval);
+        window.removeEventListener('roayti-refresh-notifications', handleRefresh);
+      };
     }
+    return () => {
+      window.removeEventListener('roayti-refresh-notifications', handleRefresh);
+    };
   }, [safeUserId, userDisplayName, novels, follows, storageKey, isAr]);
 
   // When opening dropdown, reload notifications
@@ -281,6 +291,10 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const handleNotificationClick = (item: AppNotification) => {
     markSingleAsRead(item.id, item.isServer);
     setIsOpen(false);
+    if (item.type === 'moderation_notice' && onNavigateView) {
+      onNavigateView('settings');
+      return;
+    }
     if (item.type === 'admin_moderation_alert' && item.actorUid && onNavigateView) {
       onNavigateView('profile', item.actorUid);
       return;
@@ -384,7 +398,10 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                 let Icon = Sparkles;
                 let iconColor = "text-purple-600 bg-purple-50";
 
-                if (item.type === 'admin_message') {
+                if (item.type === 'moderation_notice' || item.type === 'admin_moderation_alert') {
+                  Icon = ShieldAlert;
+                  iconColor = "text-red-700 bg-red-50 border border-red-200";
+                } else if (item.type === 'admin_message') {
                   Icon = Crown;
                   iconColor = "text-amber-700 bg-amber-50 border border-amber-200";
                 } else if (item.type === 'new_follower') {
@@ -398,12 +415,16 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                   iconColor = "text-amber-600 bg-amber-50";
                 }
 
+                const isImportantAlert = item.type === 'moderation_notice' || item.type === 'admin_moderation_alert' || item.type === 'admin_message';
+
                 return (
                   <div
                     key={item.id}
                     onClick={() => handleNotificationClick(item)}
                     className={`p-4 transition-colors cursor-pointer flex gap-3 text-start ${
-                      item.type === 'admin_message'
+                      item.type === 'moderation_notice' || item.type === 'admin_moderation_alert'
+                        ? (item.read ? 'bg-red-50/20 hover:bg-red-50/40' : 'bg-red-50/80 hover:bg-red-100/80')
+                        : item.type === 'admin_message'
                         ? (item.read ? 'bg-amber-50/20 hover:bg-amber-50/40' : 'bg-amber-50/70 hover:bg-amber-50/90')
                         : (item.read ? 'bg-white hover:bg-black/[0.02]' : 'bg-emerald-50/30 hover:bg-emerald-50/50')
                     }`}
@@ -423,19 +444,24 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                               {isAr ? 'إدارة روايتي' : 'Admin'}
                             </span>
                           )}
+                          {(item.type === 'moderation_notice' || item.type === 'admin_moderation_alert') && (
+                            <span className="shrink-0 text-[9px] bg-red-600 text-white px-1.5 py-0.2 rounded font-bold shadow-xs">
+                              {isAr ? 'تنبيه رقابي' : 'Moderation'}
+                            </span>
+                          )}
                         </div>
                         <span className="text-[10px] text-gray-400 shrink-0 font-mono">
                           {formatRelativeTime(item.createdAt)}
                         </span>
                       </div>
 
-                      <p className="text-[11px] text-gray-600 line-clamp-2 leading-relaxed">
+                      <p className={`text-[11px] text-gray-700 leading-relaxed ${isImportantAlert ? '' : 'line-clamp-2'}`}>
                         {isAr ? item.messageAr : item.messageEn}
                       </p>
                     </div>
 
                     {!item.read && (
-                      <span className={`w-2 h-2 rounded-full shrink-0 self-center ${item.type === 'admin_message' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+                      <span className={`w-2 h-2 rounded-full shrink-0 self-center ${item.type === 'moderation_notice' || item.type === 'admin_moderation_alert' ? 'bg-red-600' : item.type === 'admin_message' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
                     )}
                   </div>
                 );
