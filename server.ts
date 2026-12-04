@@ -74,7 +74,9 @@ async function startServer() {
   app.get("/ads.txt", (req, res) => {
     res.header("Content-Type", "text/plain; charset=utf-8");
     res.header("Cache-Control", "public, max-age=86400");
-    res.send("google.com, pub-7108609286164560, DIRECT, f08c47fec0942fa0\n");
+    res.send(
+      "google.com, pub-7108609286164560, DIRECT, f08c47fec0942fa0\ngoogle.com, pub-7086144983381280, DIRECT, f08c47fec0942fa0\n"
+    );
   });
 
   // API Router

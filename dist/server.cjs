@@ -3509,7 +3509,9 @@ Sitemap: ${proto}://${host}/sitemap.xml
   app2.get("/ads.txt", (req, res) => {
     res.header("Content-Type", "text/plain; charset=utf-8");
     res.header("Cache-Control", "public, max-age=86400");
-    res.send("google.com, pub-7108609286164560, DIRECT, f08c47fec0942fa0\n");
+    res.send(
+      "google.com, pub-7108609286164560, DIRECT, f08c47fec0942fa0\ngoogle.com, pub-7086144983381280, DIRECT, f08c47fec0942fa0\n"
+    );
   });
   app2.use(app_default);
   const isProduction = process.env.NODE_ENV === "production" || import_fs3.default.existsSync(import_path3.default.join(process.cwd(), "dist", "index.html"));
