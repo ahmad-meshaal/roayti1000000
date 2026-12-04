@@ -53,7 +53,7 @@ const AdSense: React.FC<AdSenseProps> = ({
   }, []);
 
   // Use legitimate publisher ID
-  const publisherId = "ca-pub-7108609286164560";
+  const publisherId = "ca-pub-7086144983381280";
   const isValidSlot = adSlot && adSlot !== "1234567890" && /^\d{8,14}$/.test(adSlot);
 
   return (
