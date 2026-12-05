@@ -250,17 +250,22 @@ declare global {
 // --- Components ---
 
 const Logo = ({ size = 64, className = "" }: { size?: number, className?: string }) => (
-  <div className={`relative inline-flex items-center justify-center ${className}`} style={{ width: size, height: size }}>
+  <div
+    className={`relative inline-flex items-center justify-center shrink-0 ${className}`}
+    style={{ height: size, width: Math.round(size * 2) }}
+  >
     <motion.div
       initial={{ scale: 0.9, opacity: 0 }}
       animate={{ scale: 1, opacity: 1 }}
       transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
       className="relative h-full w-full flex items-center justify-center"
     >
-      <BookOpen size={size * 0.8} strokeWidth={1.5} className="text-[#1A1A1A]" />
-      <div className="absolute -right-1 -top-1 text-[#1A1A1A]/20">
-        <div className="h-2 w-2 rounded-full bg-current" />
-      </div>
+      <img
+        src="/logo.png"
+        alt="Roayti"
+        className="h-[78%] w-full object-contain select-none"
+        draggable={false}
+      />
     </motion.div>
   </div>
 );

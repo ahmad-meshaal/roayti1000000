@@ -1,4 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
-  <rect width="400" height="200" fill="white"/>
-  <text x="200" y="115" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="70" text-anchor="middle" fill="black" style="letter-spacing: 2px;">روايتي Ai</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 168" fill="none">
+  <path d="M7 144 L7 18 L110 18 C138 18 151 32 151 56 C151 77 139 91 114 96 L156 144 L122 144 L80 98 L53 98 L53 76 L106 76 C119 76 125 68 125 58 C125 47 119 40 106 40 L36 40 L36 144 Z" fill="#111111"/>
+  <rect x="213" y="7" width="8" height="154" fill="#111111"/>
+  <path d="M385 19 L413 19 L413 92 C413 128 386 144 348 144 L286 144 L286 122 L348 122 C374 122 385 111 385 88 Z" fill="#111111"/>
 </svg>
