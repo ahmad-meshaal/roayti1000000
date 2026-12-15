@@ -3853,6 +3853,8 @@ app.use(
 app.use((0, import_cors.default)());
 app.use(import_express17.default.json({ limit: "15mb" }));
 app.use(import_express17.default.urlencoded({ extended: true, limit: "15mb" }));
+app.use("/api", health_default);
+app.use("/api", gemini_default);
 app.use("/api", async (req, res, next) => {
   try {
     await ensureDbReady();
@@ -3866,6 +3868,13 @@ app.use("/api", async (req, res, next) => {
     next(err);
   }
 }, routes_default);
+app.use("/api", (_req, res) => {
+  res.status(404).json({ error: "API endpoint not found" });
+});
+app.use("/api", (err, _req, res, _next) => {
+  const status = typeof err?.status === "number" ? err.status : 500;
+  res.status(status).json({ error: err?.message || "Internal server error" });
+});
 var app_default = app;
 
 // server.ts
