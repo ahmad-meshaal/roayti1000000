@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Map, BookOpen, User, FileText, Copy, ExternalLink, Search, Check, Globe, Layers, ArrowRight, Shield, FileCheck } from 'lucide-react';
 import { getSitemapData } from '../lib/api';
+import { TypographicAvatar } from './TypographicProfile';
 
 interface SitemapViewProps {
   onNavigateNovel: (novelId: string) => void;
@@ -389,17 +390,9 @@ export const SitemapView: React.FC<SitemapViewProps> = ({
                   className="group bg-white p-4 rounded-2xl border border-black/10 hover:border-black/30 transition-all flex flex-col justify-between gap-3"
                 >
                   <div className="flex items-center gap-3">
-                    {usr.photoUrl ? (
-                      <img
-                        src={usr.photoUrl}
-                        alt={usr.displayName || 'مستخدم'}
-                        className="w-12 h-12 rounded-full object-cover border border-black/10 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-12 h-12 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-sm shrink-0">
-                        {(usr.displayName || 'م')[0]}
-                      </div>
-                    )}
+                    <div className="w-12 h-12 rounded-xl overflow-hidden border border-black/10 shrink-0">
+                      <TypographicAvatar name={usr.displayName || 'كاتب'} fontFamily={usr.fontFamily} size="sm" />
+                    </div>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <h3 className="font-bold text-sm text-neutral-900 truncate group-hover:text-purple-600 transition-colors">
                         {usr.displayName || 'كاتب ومؤلف'}

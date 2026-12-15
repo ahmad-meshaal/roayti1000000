@@ -15,7 +15,9 @@ import * as api from './lib/api';
 import mammoth from 'mammoth';
 import { encryptData, decryptData } from './lib/encryption';
 import { Novel, Chapter, Character, UserProfile, Follow, Comment, LibraryItem, ReadingProgress, ExternalLink } from './types';
-import { generateText } from './services/gemini';
+import { generateText, suggestCharacter, verifyGeminiApiKey, getCustomGeminiApiKey } from './services/gemini';
+import { TypographicAvatar, TypographicBanner, getSafeBannerText, PROFILE_FONT_OPTIONS } from './components/TypographicProfile';
+import { AiCoverDesigner, AiCoverModal } from './components/AiCoverDesigner';
 import { sanitizeIslamicContent } from './lib/sanitizer';
 import AdSense from './components/AdSense';
 import { SitemapView } from './components/SitemapView';
@@ -529,58 +531,40 @@ const PublishModal = ({
   onClose, 
   onPublish, 
   novelId,
+  novelTitle,
+  genre,
+  language,
   initialName,
   initialCover,
-  showToast
+  showToast,
+  setView
 }: { 
   isOpen: boolean, 
   onClose: () => void, 
   onPublish: (name: string, cover: string) => void,
   novelId: string,
+  novelTitle?: string,
+  genre?: string,
+  language?: string,
   initialName?: string,
   initialCover?: string,
-  showToast: (msg: string, type?: 'success' | 'error') => void
+  showToast: (msg: string, type?: 'success' | 'error') => void,
+  setView?: (v: any) => void
 }) => {
   const { t } = useTranslation();
   const [name, setName] = useState(initialName || '');
   const [cover, setCover] = useState(initialCover || '');
-  const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    setName(initialName || '');
+    setCover(initialCover || '');
+  }, [initialName, initialCover, isOpen]);
 
   if (!isOpen) return null;
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setUploading(true);
-    try {
-      const reader = new FileReader();
-      const fileAsBase64 = await new Promise<string>((resolve, reject) => {
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-
-      // Compress first
-      const compressed = await resizeAndCompressImage(fileAsBase64, 800, 1000, 0.7);
-
-      try {
-        const url = await uploadBase64Image(compressed, `covers/${novelId}.png`);
-        setCover(url);
-      } catch (storageErr) {
-        console.warn("Storage upload failed, falling back to base64", storageErr);
-        setCover(compressed);
-      }
-    } catch (e: any) {
-      console.error("Error processing cover", e);
-      showToast(`${t('error_uploading_cover')} ${e.message || t('unknown_error')}`, 'error');
-    }
-    setUploading(false);
-  };
-
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="w-full max-w-md bg-white p-8">
+      <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="w-full max-w-md bg-white p-8 max-h-[90vh] overflow-y-auto">
         <h3 className="mb-6 text-2xl font-bold">{t('publish_settings')}</h3>
         <div className="space-y-6">
           <div>
@@ -593,33 +577,22 @@ const PublishModal = ({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-bold uppercase tracking-widest opacity-50">{t('novel_cover')}</label>
-            <div className="flex items-center gap-4">
-              <div className="h-32 w-24 shrink-0 border border-black/10 bg-black/5 flex items-center justify-center overflow-hidden">
-                {cover ? (
-                  <img src={cover} alt="Cover" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
-                ) : (
-                  <Logo size={32} className="opacity-10" />
-                )}
-              </div>
-              <div className="flex-grow">
-                <input 
-                  type="file" 
-                  accept="image/*" 
-                  onChange={handleFileChange}
-                  className="hidden" 
-                  id="cover-upload"
-                />
-                <label htmlFor="cover-upload" className="monochrome-button-outline cursor-pointer py-2 text-xs">
-                  {uploading ? t('uploading') : t('upload_image')}
-                </label>
-              </div>
-            </div>
+            <label className="mb-2 block text-xs font-bold uppercase tracking-widest opacity-50">{t('novel_cover')}</label>
+            <AiCoverDesigner
+              novelId={novelId}
+              novelTitle={novelTitle || ''}
+              genre={genre}
+              language={language}
+              currentCover={cover}
+              onCoverGenerated={(url) => setCover(url)}
+              onGoToSettings={setView ? () => { onClose(); setView('settings'); } : undefined}
+              showToast={showToast}
+              compact
+            />
           </div>
           <div className="flex gap-4 pt-4">
             <button 
               onClick={() => onPublish(name, cover)} 
-              disabled={uploading}
               className="monochrome-button flex-grow"
             >
               {t('confirm_publish')}
@@ -682,10 +655,25 @@ const ProfileView = ({
   const [adminMsgBody, setAdminMsgBody] = useState('');
   const [adminMsgSending, setAdminMsgSending] = useState(false);
 
-  const [showAdminPhotoModal, setShowAdminPhotoModal] = useState(false);
-  const [adminPhotoUrl, setAdminPhotoUrl] = useState('');
-  const [adminPhotoUploading, setAdminPhotoUploading] = useState(false);
-  const adminPhotoInputRef = useRef<HTMLInputElement>(null);
+  // Admin Text Banner States & Handlers
+  const [showAdminBannerModal, setShowAdminBannerModal] = useState(false);
+  const [adminBannerText, setAdminBannerText] = useState('');
+  const [adminBannerSaving, setAdminBannerSaving] = useState(false);
+
+  const handleAdminUpdateBanner = async (newText: string) => {
+    setAdminBannerSaving(true);
+    try {
+      await api.updateUser(uid, { bannerURL: newText.trim(), adminEmail: (effectiveEmail || "ahmad.meshaal.2040@gmail.com"), currentUserId });
+      setProfile(prev => prev ? { ...prev, bannerURL: newText.trim() } : prev);
+      showToast("تم تحديث نص البانر بنجاح بواسطة المدير", "success");
+      setShowAdminBannerModal(false);
+      setAdminBannerText('');
+    } catch (err: any) {
+      showToast("فشل تحديث البانر: " + (err.message || 'خطأ غير معروف'), "error");
+    } finally {
+      setAdminBannerSaving(false);
+    }
+  };
 
   const handleSendAdminMessage = async () => {
     if (!adminMsgTitle.trim() || !adminMsgBody.trim()) {
@@ -709,39 +697,6 @@ const ProfileView = ({
       showToast("فشل إرسال الإشعار: " + (err.message || 'خطأ غير معروف'), "error");
     } finally {
       setAdminMsgSending(false);
-    }
-  };
-
-  const handleAdminUpdatePhoto = async (newUrl: string) => {
-    if (!newUrl || !newUrl.trim()) {
-      showToast("يرجى اختيار صورة أو إدخال رابط صحيح", "error");
-      return;
-    }
-    setAdminPhotoUploading(true);
-    try {
-      await api.updateUser(uid, { photoURL: newUrl.trim(), adminEmail: (effectiveEmail || "ahmad.meshaal.2040@gmail.com"), currentUserId });
-      setProfile(prev => prev ? { ...prev, photoURL: newUrl.trim() } : prev);
-      showToast("تم تحديث صورة المستخدم بنجاح بواسطة المدير", "success");
-      setShowAdminPhotoModal(false);
-      setAdminPhotoUrl('');
-    } catch (err: any) {
-      showToast("فشل تحديث الصورة: " + (err.message || 'خطأ غير معروف'), "error");
-    } finally {
-      setAdminPhotoUploading(false);
-    }
-  };
-
-  const handleAdminPhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setAdminPhotoUploading(true);
-    try {
-      const uploadedUrl = await uploadFile(file, `avatars/admin_assigned/${uid}_${Date.now()}`);
-      setAdminPhotoUrl(uploadedUrl);
-      await handleAdminUpdatePhoto(uploadedUrl);
-    } catch (err: any) {
-      showToast("فشل رفع الصورة: " + (err.message || 'خطأ'), "error");
-      setAdminPhotoUploading(false);
     }
   };
 
@@ -777,65 +732,6 @@ const ProfileView = ({
       showToast('حدث خطأ أثناء تحميل بيانات المكتبة والمسودات', 'error');
     } finally {
       setAdminInspectLoading(false);
-    }
-  };
-
-  // Admin Banner States & Handlers
-  const [showAdminBannerModal, setShowAdminBannerModal] = useState(false);
-  const [adminBannerUrl, setAdminBannerUrl] = useState('');
-  const [adminBannerUploading, setAdminBannerUploading] = useState(false);
-  const adminBannerInputRef = useRef<HTMLInputElement>(null);
-
-  const handleAdminUpdateBanner = async (newUrl: string) => {
-    if (!newUrl || !newUrl.trim()) {
-      showToast("يرجى اختيار صورة أو إدخال رابط صحيح للبانر", "error");
-      return;
-    }
-    setAdminBannerUploading(true);
-    try {
-      await api.updateUser(uid, { bannerURL: newUrl.trim(), adminEmail: (effectiveEmail || "ahmad.meshaal.2040@gmail.com"), currentUserId });
-      setProfile(prev => prev ? { ...prev, bannerURL: newUrl.trim() } : prev);
-      showToast("تم تحديث صورة البانر بنجاح بواسطة المدير", "success");
-      setShowAdminBannerModal(false);
-      setAdminBannerUrl('');
-    } catch (err: any) {
-      showToast("فشل تحديث البانر: " + (err.message || 'خطأ غير معروف'), "error");
-    } finally {
-      setAdminBannerUploading(false);
-    }
-  };
-
-  const handleAdminBannerFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setAdminBannerUploading(true);
-    try {
-      const uploadedUrl = await uploadFile(file, `banners/admin_assigned/${uid}_${Date.now()}`);
-      setAdminBannerUrl(uploadedUrl);
-      await handleAdminUpdateBanner(uploadedUrl);
-    } catch (err: any) {
-      showToast("فشل رفع البانر: " + (err.message || 'خطأ'), "error");
-      setAdminBannerUploading(false);
-    }
-  };
-
-  const handleAdminRemoveViolatingImage = async (imageType: 'avatar' | 'banner') => {
-    if (!isAdmin) return;
-    try {
-      const res = await api.adminModerateUserImage({
-        adminEmail: effectiveEmail || 'ahmad.meshaal.2040@gmail.com',
-        targetUid: uid,
-        imageType,
-      });
-      if (res?.replacementUrl) {
-        setProfile(prev => prev ? {
-          ...prev,
-          ...(imageType === 'banner' ? { bannerURL: res.replacementUrl } : { photoURL: res.replacementUrl })
-        } : prev);
-      }
-      showToast(res?.message || 'تم استبدال الصورة المخالفة بصورة سوداء وإرسال تنبيه للعميل', 'success');
-    } catch (err: any) {
-      showToast('فشل في تنفيذ الإجراء الرقابي: ' + (err.message || 'خطأ'), 'error');
     }
   };
 
@@ -940,27 +836,24 @@ const ProfileView = ({
       className="mx-auto max-w-4xl"
     >
       {/* Banner */}
-      <div className="relative w-full h-40 sm:h-56 bg-gradient-to-br from-black/5 to-black/10 overflow-hidden">
-        {(profile as any).bannerURL ? (
-          <img
-            src={(profile as any).bannerURL}
-            alt={`${profile.displayName} banner`}
-            className="h-full w-full object-cover"
-            referrerPolicy="no-referrer"
-          />
-        ) : (
-          <div className="h-full w-full bg-gradient-to-br from-stone-100 via-stone-50 to-white" />
-        )}
-        <div className="absolute inset-0 bg-gradient-to-b from-transparent to-white/20" />
+      <div className="relative w-full h-40 sm:h-56 overflow-hidden border-b border-black/10">
+        <TypographicBanner
+          text={(profile as any).bannerURL}
+          fontFamily={profile.fontFamily}
+          authorName={profile.displayName}
+        />
         {isAdmin && (
           <button
             type="button"
-            onClick={() => setShowAdminBannerModal(true)}
-            className="absolute top-3 left-3 z-20 text-xs bg-black/80 hover:bg-black text-white font-bold px-3 py-1.5 rounded-full flex items-center gap-1.5 shadow-md backdrop-blur-xs cursor-pointer active:scale-95 transition-all"
-            title="تغيير صورة البانر (المدير)"
+            onClick={() => {
+              setAdminBannerText(getSafeBannerText((profile as any).bannerURL));
+              setShowAdminBannerModal(true);
+            }}
+            className="absolute top-3 left-3 z-20 text-xs bg-white/90 hover:bg-white text-black font-bold px-3 py-1.5 rounded-full flex items-center gap-1.5 shadow-md backdrop-blur-xs cursor-pointer active:scale-95 transition-all"
+            title="تعديل نص البانر (المدير)"
           >
-            <ImageIcon size={14} />
-            <span>تغيير البانر (المدير)</span>
+            <Type size={14} />
+            <span>تعديل نص البانر (المدير)</span>
           </button>
         )}
       </div>
@@ -1037,15 +930,12 @@ const ProfileView = ({
       <div className="mb-12 flex flex-col items-center text-center sm:flex-row sm:text-start gap-6 sm:gap-10">
         <div className="relative group flex flex-col items-center">
           <div className="relative">
-            <div 
-              className="h-24 w-24 sm:h-32 sm:w-32 overflow-hidden border border-black/5 bg-white flex items-center justify-center text-4xl sm:text-6xl"
-              style={{ fontFamily: profile.fontFamily || 'var(--font-serif)' }}
-            >
-              {profile.photoURL ? (
-                <img src={profile.photoURL} alt={profile.displayName} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
-              ) : (
-                profile.displayName ? profile.displayName[0].toUpperCase() : '?'
-              )}
+            <div className="h-24 w-24 sm:h-32 sm:w-32 overflow-hidden border border-black/10 bg-white shadow-xs">
+              <TypographicAvatar
+                name={profile.displayName}
+                fontFamily={profile.fontFamily}
+                size="xl"
+              />
             </div>
             {(() => {
               const badge = getBadgeType(libraryCount, followersCount, userNovels.length, (profile as any).manualBadge);
@@ -1061,25 +951,19 @@ const ProfileView = ({
               <span className="bg-red-100 text-red-600 text-[10px] px-3 py-1 uppercase tracking-widest leading-none font-bold whitespace-nowrap rounded-sm">
                 {t('admin_privileges_active', 'صلاحيات المسؤول نشطة')}
               </span>
-              {/* ADMIN CONTROLS: CHANGE USER PHOTO & SEND DIRECT NOTIFICATION */}
+              {/* ADMIN CONTROLS: TEXT BANNER, NOTIFICATIONS & LIBRARY */}
               <div className="flex gap-2 flex-wrap justify-center my-1.5">
                 <button
                   type="button"
-                  onClick={() => setShowAdminPhotoModal(true)}
-                  className="text-xs bg-amber-500 hover:bg-amber-600 text-white font-bold px-3.5 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
-                  title="تغيير صورة الحساب بواسطة المدير"
-                >
-                  <Camera size={14} />
-                  <span>تغيير صورة الحساب (المدير)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAdminBannerModal(true)}
+                  onClick={() => {
+                    setAdminBannerText(getSafeBannerText((profile as any).bannerURL));
+                    setShowAdminBannerModal(true);
+                  }}
                   className="text-xs bg-purple-600 hover:bg-purple-700 text-white font-bold px-3.5 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
-                  title="تغيير بانر الحساب بواسطة المدير"
+                  title="تعديل نص بانر الحساب بواسطة المدير"
                 >
-                  <ImageIcon size={14} />
-                  <span>تغيير البانر (المدير)</span>
+                  <Type size={14} />
+                  <span>تعديل نص البانر (المدير)</span>
                 </button>
                 <button
                   type="button"
@@ -1098,24 +982,6 @@ const ProfileView = ({
                 >
                   <BookOpen size={14} />
                   <span>مكتبة وروايات الحساب (شامل المسودات)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAdminRemoveViolatingImage('avatar')}
-                  className="text-xs bg-red-600 hover:bg-red-700 text-white font-bold px-3.5 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
-                  title="استبدال الصورة الشخصية بصورة سوداء وإرسال رسالة المخالفة للعميل"
-                >
-                  <ShieldAlert size={14} />
-                  <span>إزالة الصورة المخالفة (سوداء)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAdminRemoveViolatingImage('banner')}
-                  className="text-xs bg-rose-700 hover:bg-rose-800 text-white font-bold px-3.5 py-1.5 rounded-lg flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
-                  title="استبدال البانر بصورة سوداء وإرسال رسالة المخالفة للعميل"
-                >
-                  <ShieldAlert size={14} />
-                  <span>إزالة البانر المخالف (أسود)</span>
                 </button>
               </div>
               <div className="flex gap-1 flex-wrap justify-center">
@@ -1221,15 +1087,8 @@ const ProfileView = ({
                     }}
                     className="flex w-full items-center gap-3 hover:bg-black/5 p-2 rounded transition-colors text-right"
                   >
-                    <div 
-                      className="h-10 w-10 shrink-0 overflow-hidden bg-white border border-black/10 flex items-center justify-center font-bold"
-                      style={{ fontFamily: u.fontFamily || 'var(--font-serif)' }}
-                    >
-                      {u.photoURL ? (
-                        <img src={u.photoURL} alt={u.displayName} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
-                      ) : (
-                        u.displayName ? u.displayName[0].toUpperCase() : '?'
-                      )}
+                    <div className="h-10 w-10 shrink-0 overflow-hidden bg-white border border-black/10">
+                      <TypographicAvatar name={u.displayName} fontFamily={u.fontFamily} size="sm" />
                     </div>
                     <div className="flex-grow">
                       <div className="font-bold text-sm">{u.displayName}</div>
@@ -1559,111 +1418,17 @@ const ProfileView = ({
         </div>
       )}
 
-      {/* Admin Photo Change Modal */}
-      {showAdminPhotoModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-black/10 text-start space-y-4">
-            <div className="flex items-center justify-between border-b border-black/5 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center">
-                  <Camera size={16} />
-                </div>
-                <div>
-                  <h3 className="font-bold text-sm text-gray-900">تغيير صورة الحساب (صلاحية المدير)</h3>
-                  <p className="text-[11px] text-gray-500">{profile.displayName}</p>
-                </div>
-              </div>
-              <button onClick={() => setShowAdminPhotoModal(false)} className="p-1 rounded-lg hover:bg-black/5 text-gray-400 hover:text-black">
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div className="flex items-center gap-4 bg-gray-50 p-3 rounded-xl border border-black/5">
-                <div className="w-16 h-16 rounded-full overflow-hidden bg-white border border-black/10 flex items-center justify-center shrink-0">
-                  {adminPhotoUrl || profile.photoURL ? (
-                    <img src={adminPhotoUrl || profile.photoURL} alt="Preview" className="w-full h-full object-cover" />
-                  ) : (
-                    <span className="text-2xl font-bold opacity-30">?</span>
-                  )}
-                </div>
-                <div className="text-xs space-y-1">
-                  <p className="font-bold text-gray-800">معاينة الصورة الحالية / الجديدة</p>
-                  <p className="text-[11px] text-gray-500">يمكنك رفع صورة جديدة من جهازك أو وضع رابط مباشر.</p>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1.5">رفع صورة من الجهاز</label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  ref={adminPhotoInputRef}
-                  onChange={handleAdminPhotoFileChange}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => adminPhotoInputRef.current?.click()}
-                  disabled={adminPhotoUploading}
-                  className="w-full py-2.5 px-3 border border-dashed border-gray-300 hover:border-black rounded-xl text-xs font-bold text-gray-700 hover:bg-black/5 flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
-                >
-                  {adminPhotoUploading ? <RefreshCw size={14} className="animate-spin" /> : <Upload size={14} />}
-                  <span>{adminPhotoUploading ? 'جاري رفع وحفظ الصورة...' : 'اختر ملف صورة من جهازك'}</span>
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2 my-2 text-[11px] text-gray-400">
-                <div className="flex-1 h-px bg-gray-200" />
-                <span>أو ضع رابط صورة مباشر</span>
-                <div className="flex-1 h-px bg-gray-200" />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">رابط الصورة (URL)</label>
-                <input
-                  type="text"
-                  value={adminPhotoUrl}
-                  onChange={(e) => setAdminPhotoUrl(e.target.value)}
-                  placeholder="https://example.com/avatar.jpg"
-                  className="w-full text-xs px-3 py-2 rounded-xl border border-black/10 focus:outline-none focus:border-black"
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-black/5">
-              <button
-                type="button"
-                onClick={() => setShowAdminPhotoModal(false)}
-                className="px-4 py-2 text-xs font-bold text-gray-500 hover:text-black rounded-xl hover:bg-black/5"
-              >
-                إلغاء
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAdminUpdatePhoto(adminPhotoUrl)}
-                disabled={adminPhotoUploading || !adminPhotoUrl.trim()}
-                className="monochrome-button text-xs px-5 py-2 rounded-xl flex items-center gap-2 !bg-amber-600 hover:!bg-amber-700 !text-white disabled:opacity-50 cursor-pointer"
-              >
-                {adminPhotoUploading ? <RefreshCw size={14} className="animate-spin" /> : <Check size={14} />}
-                <span>حفظ الصورة الجديدة</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Admin Banner Change Modal */}
+      {/* Admin Banner Text Change Modal */}
       {showAdminBannerModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
           <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-black/10 text-start space-y-4">
             <div className="flex items-center justify-between border-b border-black/5 pb-3">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-full bg-purple-100 text-purple-800 flex items-center justify-center">
-                  <ImageIcon size={16} />
+                  <Type size={16} />
                 </div>
                 <div>
-                  <h3 className="font-bold text-sm text-gray-900">تغيير بانر الحساب (صلاحية المدير)</h3>
+                  <h3 className="font-bold text-sm text-gray-900">تعديل نص بانر الحساب (صلاحية المدير)</h3>
                   <p className="text-[11px] text-gray-500">{profile.displayName}</p>
                 </div>
               </div>
@@ -1675,49 +1440,23 @@ const ProfileView = ({
             <div className="space-y-4">
               <div className="space-y-1.5">
                 <p className="text-xs font-bold text-gray-700">معاينة البانر</p>
-                <div className="w-full h-28 rounded-xl overflow-hidden bg-gray-100 border border-gray-200 flex items-center justify-center">
-                  {adminBannerUrl || (profile as any).bannerURL ? (
-                    <img src={adminBannerUrl || (profile as any).bannerURL} alt="Banner Preview" className="w-full h-full object-cover" />
-                  ) : (
-                    <span className="text-xs text-gray-400">لا يوجد بانر مخصص حالياً</span>
-                  )}
+                <div className="w-full h-28 rounded-xl overflow-hidden border border-gray-200">
+                  <TypographicBanner
+                    text={adminBannerText}
+                    fontFamily={profile.fontFamily}
+                    authorName={profile.displayName}
+                  />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1.5">رفع صورة بانر من الجهاز</label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  ref={adminBannerInputRef}
-                  onChange={handleAdminBannerFileChange}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => adminBannerInputRef.current?.click()}
-                  disabled={adminBannerUploading}
-                  className="w-full py-2.5 px-3 border border-dashed border-gray-300 hover:border-black rounded-xl text-xs font-bold text-gray-700 hover:bg-black/5 flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
-                >
-                  {adminBannerUploading ? <RefreshCw size={14} className="animate-spin" /> : <Upload size={14} />}
-                  <span>{adminBannerUploading ? 'جاري رفع وحفظ البانر...' : 'اختر ملف صورة للبانر من جهازك'}</span>
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2 my-2 text-[11px] text-gray-400">
-                <div className="flex-1 h-px bg-gray-200" />
-                <span>أو ضع رابط بانر مباشر</span>
-                <div className="flex-1 h-px bg-gray-200" />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">رابط صورة البانر (URL)</label>
-                <input
-                  type="text"
-                  value={adminBannerUrl}
-                  onChange={(e) => setAdminBannerUrl(e.target.value)}
-                  placeholder="https://example.com/banner.jpg"
-                  className="w-full text-xs px-3 py-2 rounded-xl border border-black/10 focus:outline-none focus:border-black"
+                <label className="block text-xs font-bold text-gray-700 mb-1">نص البانر</label>
+                <textarea
+                  rows={3}
+                  value={adminBannerText}
+                  onChange={(e) => setAdminBannerText(e.target.value)}
+                  placeholder="اكتب الجملة أو الكلمة التي تظهر في البانر (اتركه فارغاً للمسح)..."
+                  className="w-full text-xs px-3 py-2 rounded-xl border border-black/10 focus:outline-none focus:border-black resize-none"
                 />
               </div>
             </div>
@@ -1732,12 +1471,12 @@ const ProfileView = ({
               </button>
               <button
                 type="button"
-                onClick={() => handleAdminUpdateBanner(adminBannerUrl)}
-                disabled={adminBannerUploading || !adminBannerUrl.trim()}
+                onClick={() => handleAdminUpdateBanner(adminBannerText)}
+                disabled={adminBannerSaving}
                 className="monochrome-button text-xs px-5 py-2 rounded-xl flex items-center gap-2 !bg-purple-600 hover:!bg-purple-700 !text-white disabled:opacity-50 cursor-pointer"
               >
-                {adminBannerUploading ? <RefreshCw size={14} className="animate-spin" /> : <Check size={14} />}
-                <span>حفظ البانر الجديد</span>
+                {adminBannerSaving ? <RefreshCw size={14} className="animate-spin" /> : <Check size={14} />}
+                <span>حفظ نص البانر</span>
               </button>
             </div>
           </div>
@@ -1783,11 +1522,8 @@ const FollowingView = ({
             disabled={profile.uid === currentUser?.uid}
             className={`monochrome-card flex items-center gap-4 transition-all ${profile.uid === currentUser?.uid ? 'opacity-50 cursor-not-allowed' : 'hover:border-black'}`}
           >
-            <div 
-              className="h-12 w-12 shrink-0 overflow-hidden bg-white border border-black/5 flex items-center justify-center text-xl"
-              style={{ fontFamily: profile.fontFamily || 'var(--font-serif)' }}
-            >
-              {profile.displayName ? profile.displayName[0].toUpperCase() : '?'}
+            <div className="h-12 w-12 shrink-0 overflow-hidden bg-white border border-black/10">
+              <TypographicAvatar name={profile.displayName} fontFamily={profile.fontFamily} size="md" />
             </div>
             <div className="text-right">
               <div className="font-bold">{profile.displayName}</div>
@@ -1872,7 +1608,6 @@ const CommentsSection = ({ novelId, chapterId, currentUser, currentUserId, isAdm
     setSubmitting(true);
     try {
       const displayName = currentUser?.displayName || currentUser?.fullName || guestName.trim() || 'قارئ زائر';
-      const photo = currentUser?.photoURL || currentUser?.imageUrl || '';
       const uid = currentUserId || `guest_${Date.now()}`;
 
       const created = await api.createComment(novelId, chapterId, {
@@ -1880,7 +1615,7 @@ const CommentsSection = ({ novelId, chapterId, currentUser, currentUserId, isAdm
         chapterId,
         authorUid: uid,
         authorName: displayName,
-        authorPhoto: photo,
+        authorPhoto: '',
         text: newComment.trim(),
       });
       setComments(prev => [...prev, created]);
@@ -1972,14 +1707,8 @@ const CommentsSection = ({ novelId, chapterId, currentUser, currentUserId, isAdm
           const canDelete = isAdmin || (currentUserId && (currentUserId === comment.authorUid || currentUserId === comment.novelId));
           return (
             <div key={comment.id} className="group flex gap-4 rounded-xl border border-black/5 bg-white p-4 transition-all hover:border-black/15 hover:shadow-xs">
-              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-full shadow-xs">
-                {comment.authorPhoto ? (
-                  <img src={comment.authorPhoto} alt={comment.authorName} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
-                ) : (
-                  <div className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${getAvatarGradient(comment.authorName)} text-xs font-bold text-white`}>
-                    {getInitials(comment.authorName)}
-                  </div>
-                )}
+              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-black/10 shadow-xs">
+                <TypographicAvatar name={comment.authorName} size="sm" />
               </div>
               <div className="flex-grow text-right">
                 <div className="mb-1.5 flex items-center justify-between">
@@ -2289,7 +2018,7 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
             username: genUsername(),
             displayName: clerkUser.fullName || clerkUser.username || t('unknown_author', 'كاتب مجهول'),
             email: clerkUser.primaryEmailAddress?.emailAddress || '',
-            photoURL: clerkUser.imageUrl || '',
+            photoURL: '',
           })
             .then(created => { if (created) setUserProfile(created as UserProfile); })
             .catch(e => console.warn('Profile creation failed:', e));
@@ -2302,7 +2031,7 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
           username: genUsername(),
           displayName: clerkUser.fullName || clerkUser.username || t('unknown_author', 'كاتب مجهول'),
           email: clerkUser.primaryEmailAddress?.emailAddress || '',
-          photoURL: clerkUser.imageUrl || '',
+          photoURL: '',
         })
           .then(created => { if (created) setUserProfile(created as UserProfile); })
           .catch(e => console.warn('Profile creation failed:', e));
@@ -3000,17 +2729,17 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
                           <input value={wordUploadAuthorName} onChange={e => setWordUploadAuthorName(e.target.value)} className="monochrome-input" placeholder="يُستخدم اسمك تلقائياً إن تُرك فارغاً" />
                         </div>
                         <div>
-                          <label className="mb-1 block text-xs font-bold uppercase tracking-widest opacity-50">صورة الغلاف (اختياري)</label>
-                          <div className="flex items-center gap-4 mt-1">
-                            <FileUploadComponent
-                              path="covers"
-                              label=""
-                              currentUrl={wordUploadCover}
-                              onUploadSuccess={(url) => setWordUploadCover(url)}
+                          <label className="mb-1 block text-xs font-bold uppercase tracking-widest opacity-50">غلاف الرواية بالذكاء الاصطناعي (اختياري)</label>
+                          <div className="mt-1">
+                            <AiCoverDesigner
+                              novelTitle={wordUploadTitle}
+                              language={wordUploadLanguage}
+                              currentCover={wordUploadCover}
+                              onCoverGenerated={(url) => setWordUploadCover(url)}
+                              onGoToSettings={() => { setShowWordUploadModal(false); setView('settings'); }}
+                              showToast={showToast}
+                              compact
                             />
-                            {wordUploadCover && (
-                              <img src={wordUploadCover} alt="غلاف" className="h-20 w-14 object-cover border border-black/10 shadow-sm" referrerPolicy="no-referrer" />
-                            )}
                           </div>
                         </div>
                         <div>
@@ -3442,30 +3171,10 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
               effectiveEmail={effectiveEmail}
               onUpdateProfile={async (data) => {
                 try {
-                  let photoURL = data.photoURL;
-                  if (photoURL && photoURL.startsWith('data:image/')) {
-                    try {
-                      const compressed = await resizeAndCompressImage(photoURL, 400, 400, 0.7);
-                      try {
-                        photoURL = await uploadBase64Image(compressed, `avatars/${effectiveUserId!}.png`, effectiveUserId!);
-                      } catch {
-                        photoURL = compressed;
-                      }
-                    } catch (compressErr) {
-                      console.error("Compression failed", compressErr);
-                    }
-                  }
-
-                  let bannerURL = data.bannerURL;
-                  if (bannerURL && bannerURL.startsWith('data:image/')) {
-                    const compressedBanner = await resizeAndCompressImage(bannerURL, 2048, 576, 0.8);
-                    bannerURL = await uploadBase64Image(compressedBanner, `banners/${effectiveUserId!}.jpg`, effectiveUserId!);
-                  }
-
                   const updateData = {
                     ...data,
-                    photoURL,
-                    bannerURL: bannerURL || '',
+                    photoURL: '',
+                    bannerURL: getSafeBannerText(data.bannerURL),
                   };
 
                   const updatedUser = await api.updateUser(effectiveUserId!, updateData);
@@ -3785,7 +3494,7 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, effectiveEmail, onNove
   const [aiPlot, setAiPlot] = useState('');
   const [copiedPlot, setCopiedPlot] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
-  const [generatingCover, setGeneratingCover] = useState(false);
+  const [showAiCoverModal, setShowAiCoverModal] = useState(false);
   const [showPublishModal, setShowPublishModal] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [showAddChapter, setShowAddChapter] = useState(false);
@@ -3857,42 +3566,18 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, effectiveEmail, onNove
     setGeneratingSummary(false);
   };
 
-  const handleCoverUploadDirect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    setGeneratingCover(true);
-    const path = `novels/${novel.id}`;
+  const handleAiCoverGenerated = async (coverUrl: string) => {
     try {
-      const reader = new FileReader();
-      const fileAsBase64 = await new Promise<string>((resolve, reject) => {
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-
-      const compressed = await resizeAndCompressImage(fileAsBase64, 800, 1000, 0.7);
-      let coverUrl = '';
-      try {
-        coverUrl = await uploadBase64Image(compressed, `covers/${novel.id}.png`);
-      } catch (storageErr) {
-        console.warn("Storage upload failed, falling back to Firestore base64", storageErr);
-        coverUrl = compressed;
+      const updatedNovel = await api.updateNovel(novel.id, { coverImage: coverUrl });
+      if (updatedNovel && onNovelUpdate) {
+        onNovelUpdate({ ...novel, ...updatedNovel });
       }
-
-      if (coverUrl) {
-        const updatedNovel = await api.updateNovel(novel.id, { coverImage: coverUrl });
-        if (updatedNovel && onNovelUpdate) {
-          onNovelUpdate({ ...novel, ...updatedNovel });
-        }
-        if (!updatedNovel?.moderationNotice) {
-          showToast('تم تحديث غلاف الرواية بنجاح', 'success');
-        }
+      if (!updatedNovel?.moderationNotice) {
+        showToast('تم تحديث غلاف الرواية بالذكاء الاصطناعي بنجاح', 'success');
       }
     } catch (e: any) {
-      showToast(`${t('error_uploading_cover', 'حدث خطأ أثناء رفع الغلاف:')} ${e.message}`, 'error');
+      showToast(`حدث خطأ أثناء حفظ الغلاف: ${e.message}`, 'error');
     }
-    setGeneratingCover(false);
   };
   const [confirmDeleteChapter, setConfirmDeleteChapter] = useState<{ isOpen: boolean, chapterId: string | null }>({
     isOpen: false,
@@ -4279,7 +3964,7 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, effectiveEmail, onNove
       await api.createNovel({
         authorUid: currentUserId,
         authorName: novel.authorName,
-        authorPhoto: novel.authorPhoto,
+        authorPhoto: '',
         title: sequelTitle,
         genre: novel.genre,
         summary: `${t('sequel_to', 'تكملة لـ')}: ${novel.title}. ${novel.summary}`,
@@ -4353,26 +4038,14 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, effectiveEmail, onNove
             </button>
           )}
           {isAuthor && (
-            <>
-              <input 
-                type="file" 
-                accept="image/*" 
-                onChange={handleCoverUploadDirect}
-                className="hidden" 
-                id="cover-upload-panel"
-              />
-              <label 
-                htmlFor="cover-upload-panel"
-                title={t('upload_image', 'رفع صورة')}
-                className="absolute -bottom-2 -right-2 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-black text-white shadow-lg transition-all hover:scale-110"
-              >
-                {generatingCover ? (
-                  <div className="h-4 w-4 animate-spin border-2 border-white border-t-transparent"></div>
-                ) : (
-                  <Upload size={16} />
-                )}
-              </label>
-            </>
+            <button
+              type="button"
+              onClick={() => setShowAiCoverModal(true)}
+              title="تصميم غلاف الرواية بالذكاء الاصطناعي"
+              className="absolute -bottom-2 -right-2 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-black text-white shadow-lg transition-all hover:scale-110"
+            >
+              <Sparkles size={16} />
+            </button>
           )}
         </div>
         <div className="flex-grow">
@@ -4552,14 +4225,14 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, effectiveEmail, onNove
                 </div>
               </div>
               <div className="md:col-span-3">
-                <label className="mb-1 block text-[10px] font-bold uppercase tracking-widest opacity-50">{t('avatar_link_label', 'رابط الغلاف المباشر')}</label>
-                <input 
-                  type="text" 
-                  value={novel.coverImage || ''}
-                  onChange={e => updateNovelSettings('coverImage', e.target.value)}
-                  placeholder={t('avatar_link_placeholder')}
-                  className="w-full monochrome-input text-xs py-1"
-                />
+                <button
+                  type="button"
+                  onClick={() => setShowAiCoverModal(true)}
+                  className="monochrome-button-outline text-xs py-2 px-4 flex items-center gap-2 cursor-pointer"
+                >
+                  <Sparkles size={14} className="text-purple-600" />
+                  <span>تصميم أو تغيير غلاف الرواية بالذكاء الاصطناعي</span>
+                </button>
               </div>
             </motion.div>
           )}
@@ -4693,8 +4366,25 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, effectiveEmail, onNove
         onClose={() => setShowPublishModal(false)}
         onPublish={(name, cover) => togglePublish(name, cover)}
         novelId={novel.id}
+        novelTitle={novel.title}
+        genre={novel.genre}
+        language={novel.language}
         initialName={novel.authorName}
         initialCover={novel.coverImage}
+        showToast={showToast}
+        setView={setView}
+      />
+
+      <AiCoverModal
+        isOpen={showAiCoverModal}
+        onClose={() => setShowAiCoverModal(false)}
+        novelId={novel.id}
+        novelTitle={novel.title}
+        genre={novel.genre}
+        language={novel.language}
+        currentCover={novel.coverImage}
+        onCoverGenerated={handleAiCoverGenerated}
+        onGoToSettings={() => setView('settings')}
         showToast={showToast}
       />
 
@@ -4742,7 +4432,18 @@ const NovelChat = ({
   const [messages, setMessages] = useState<{ role: 'user' | 'model', text: string }[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [hasAiKey, setHasAiKey] = useState(() => getCustomGeminiApiKey().length >= 10);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const syncKey = () => setHasAiKey(getCustomGeminiApiKey().length >= 10);
+    window.addEventListener('roayti-ai-key-updated', syncKey);
+    window.addEventListener('storage', syncKey);
+    return () => {
+      window.removeEventListener('roayti-ai-key-updated', syncKey);
+      window.removeEventListener('storage', syncKey);
+    };
+  }, []);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -4758,7 +4459,7 @@ const NovelChat = ({
     setMessages(prev => [...prev, { role: 'user', text: userMessage }]);
     setLoading(true);
 
-    const customKey = typeof localStorage !== 'undefined' ? (localStorage.getItem('custom_gemini_api_key') || '').trim() : '';
+    const customKey = getCustomGeminiApiKey();
     if (!customKey || customKey.length < 10) {
       setMessages(prev => [
         ...prev,
@@ -4866,7 +4567,7 @@ const NovelChat = ({
           )}
         </div>
 
-        {typeof localStorage !== 'undefined' && !localStorage.getItem('custom_gemini_api_key') && (
+        {!hasAiKey && (
           <div className="bg-amber-50 border-t border-amber-200 px-4 py-2 flex items-center justify-between gap-2 text-xs text-amber-900">
             <span className="flex items-center gap-1.5 font-medium">
               <span>⚠️</span>
@@ -5920,13 +5621,14 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
     available?: boolean;
     message?: string;
   }>({ checking: false });
-  const [photoURL, setPhotoURL] = useState(profile?.photoURL || '');
-  const [bannerURL, setBannerURL] = useState((profile as any)?.bannerURL || '');
+  const [bannerText, setBannerText] = useState(() => getSafeBannerText((profile as any)?.bannerURL));
   const [bio, setBio] = useState(profile?.bio || '');
   const [teraboxLink, setTeraboxLink] = useState(profile?.teraboxLink || '');
   const [links, setLinks] = useState<ExternalLink[]>(profile?.links || []);
-  const [fontFamily, setFontFamily] = useState(profile?.fontFamily || 'var(--font-serif)');
-  const [customAiKey, setCustomAiKey] = useState(() => localStorage.getItem('custom_gemini_api_key') || '');
+  const [fontFamily, setFontFamily] = useState(profile?.fontFamily || 'var(--font-amiri)');
+  const [customAiKey, setCustomAiKey] = useState(() => getCustomGeminiApiKey());
+  const [hasSavedAiKey, setHasSavedAiKey] = useState(() => getCustomGeminiApiKey().length >= 15);
+  const [verifyingAiKey, setVerifyingAiKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState(false);
 
@@ -5940,12 +5642,6 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
   const [adminUserQuery, setAdminUserQuery] = useState('');
   const [adminSearchResults, setAdminSearchResults] = useState<any[]>([]);
   const [adminSearching, setAdminSearching] = useState(false);
-
-  // Photo management state for admin
-  const [adminPhotoTargetUid, setAdminPhotoTargetUid] = useState<string | null>(null);
-  const [adminNewPhotoUrl, setAdminNewPhotoUrl] = useState('');
-  const [adminPhotoUploading, setAdminPhotoUploading] = useState(false);
-  const adminFileInputRef = useRef<HTMLInputElement>(null);
 
   // Admin moderation review queue & scan state
   const [scanningAllImages, setScanningAllImages] = useState(false);
@@ -5991,9 +5687,8 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
   }, [isAdmin]);
 
   useEffect(() => {
-    setPhotoURL(profile?.photoURL || '');
-    setBannerURL((profile as any)?.bannerURL || '');
-  }, [profile?.photoURL, (profile as any)?.bannerURL]);
+    setBannerText(getSafeBannerText((profile as any)?.bannerURL));
+  }, [(profile as any)?.bannerURL]);
 
   useEffect(() => {
     const trimmed = (username || '').trim().toLowerCase();
@@ -6053,25 +5748,30 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
         const trimmedKey = (customAiKey || '').trim();
         if (trimmedKey) {
           localStorage.setItem('custom_gemini_api_key', trimmedKey);
+          setHasSavedAiKey(trimmedKey.length >= 15);
           if (isAdmin && trimmedKey.length >= 15) {
             await api.saveServerModerationKey(effectiveEmail || 'ahmad.meshaal.2040@gmail.com', trimmedKey, false).catch(() => {});
           }
+        } else {
+          localStorage.removeItem('custom_gemini_api_key');
+          setHasSavedAiKey(false);
         }
+        window.dispatchEvent(new Event('roayti-ai-key-updated'));
       }
+      const cleanBanner = bannerText.trim();
       const savedUser = await onUpdateProfile({ 
         uid: profile.uid,
         email: profile.email,
         displayName, 
         username: cleanUsername,
-        photoURL,
-        bannerURL,
+        photoURL: '',
+        bannerURL: cleanBanner,
         bio,
         teraboxLink,
         links: links.filter(l => l.title.trim() && l.url.trim()),
         fontFamily
       });
-      if (savedUser?.photoURL !== undefined) setPhotoURL(savedUser.photoURL);
-      if (savedUser?.bannerURL !== undefined) setBannerURL(savedUser.bannerURL);
+      if (savedUser?.bannerURL !== undefined) setBannerText(getSafeBannerText(savedUser.bannerURL));
       if (!savedUser?.moderationNotice) {
         setSuccess(true);
         showToast(t('settings_saved_success', 'تم حفظ التعديلات بنجاح'), 'success');
@@ -6139,45 +5839,6 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
     }
   };
 
-  const handleAdminUpdateUserPhoto = async (targetUid: string, newPhoto: string) => {
-    if (!newPhoto || !newPhoto.trim()) {
-      showToast('يرجى إدخال رابط أو رفع صورة صحيحة', 'error');
-      return;
-    }
-    setAdminPhotoUploading(true);
-    try {
-      await api.updateUser(targetUid, {
-        photoURL: newPhoto.trim(),
-        adminEmail: (effectiveEmail || 'ahmad.meshaal.2040@gmail.com'),
-        currentUserId: profile.uid
-      });
-      setAdminSearchResults(prev => prev.map(u => u.uid === targetUid ? { ...u, photoURL: newPhoto.trim() } : u));
-      if (adminTargetUser && adminTargetUser.uid === targetUid) {
-        setAdminTargetUser((prev: any) => ({ ...prev, photoURL: newPhoto.trim() }));
-      }
-      showToast('تم تحديث صورة الحساب بنجاح بواسطة المدير', 'success');
-      setAdminPhotoTargetUid(null);
-      setAdminNewPhotoUrl('');
-    } catch (err: any) {
-      showToast('فشل تحديث الصورة: ' + (err.message || 'خطأ'), 'error');
-    } finally {
-      setAdminPhotoUploading(false);
-    }
-  };
-
-  const handleAdminFileUpload = async (targetUid: string, e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setAdminPhotoUploading(true);
-    try {
-      const uploaded = await uploadFile(file, `avatars/admin_assigned/${targetUid}_${Date.now()}`);
-      await handleAdminUpdateUserPhoto(targetUid, uploaded);
-    } catch (err: any) {
-      showToast('فشل رفع الصورة: ' + (err.message || 'خطأ'), 'error');
-      setAdminPhotoUploading(false);
-    }
-  };
-
   const handleAdminScanAllImages = async () => {
     setScanningAllImages(true);
     setScanAllResult(null);
@@ -6217,44 +5878,6 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
     }
   };
 
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        let base64 = reader.result as string;
-        try {
-          base64 = await resizeAndCompressImage(base64, 400, 400, 0.75);
-        } catch {}
-        setPhotoURL(base64);
-        try {
-          const uploadedUrl = await uploadBase64Image(base64, `avatars/${profile.uid}.png`, profile.uid);
-          if (uploadedUrl) setPhotoURL(uploadedUrl);
-        } catch {}
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const handleBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        let base64 = reader.result as string;
-        try {
-          base64 = await resizeAndCompressImage(base64, 2048, 576, 0.8);
-        } catch {}
-        setBannerURL(base64);
-        try {
-          const uploadedUrl = await uploadBase64Image(base64, `banners/${profile.uid}.jpg`, profile.uid);
-          if (uploadedUrl) setBannerURL(uploadedUrl);
-        } catch {}
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="max-w-2xl">
       <button onClick={() => setView('explore')} className="mb-8 flex items-center gap-2 text-xs font-bold uppercase tracking-widest opacity-40 hover:opacity-100 transition-opacity">
@@ -6268,74 +5891,70 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
         </div>
 
         <div className="space-y-6">
-          {/* Banner upload */}
+          {/* Typographic Banner */}
           <div className="flex flex-col gap-3">
-            <label className="block text-xs font-bold uppercase tracking-widest opacity-50">{t('profile_banner', 'صورة البانر')}</label>
-            <div className="relative w-full h-28 overflow-hidden rounded-lg border border-black/10 bg-black/5">
-              {bannerURL ? (
-                <img src={bannerURL} alt="banner preview" className="h-full w-full object-cover" />
-              ) : (
-                <div className="h-full w-full bg-gradient-to-br from-stone-100 to-stone-50 flex items-center justify-center">
-                  <span className="text-[10px] opacity-30 uppercase tracking-widest">{t('no_banner', 'لا توجد صورة بانر')}</span>
-                </div>
-              )}
-              {bannerURL && (
+            <label className="block text-xs font-bold uppercase tracking-widest opacity-50">نص البانر الشخصي</label>
+            <div className="relative w-full h-32 overflow-hidden rounded-lg border border-black/10">
+              <TypographicBanner
+                text={bannerText}
+                fontFamily={fontFamily}
+                authorName={displayName || profile.displayName}
+                emptyText="اكتب هنا جملة أو كلمة لتظهر في بانر حسابك"
+              />
+              {bannerText && (
                 <button
-                  onClick={() => setBannerURL('')}
-                  className="absolute top-2 left-2 bg-white/90 rounded-full p-1 hover:bg-white"
+                  type="button"
+                  onClick={() => setBannerText('')}
+                  title="مسح نص البانر"
+                  className="absolute top-2 left-2 z-20 bg-white/90 rounded-full p-1 hover:bg-white text-black cursor-pointer"
                 >
                   <X size={12} />
                 </button>
               )}
             </div>
             <div>
-              <input 
-                type="file" 
-                accept="image/*"
-                onChange={handleBannerUpload}
-                className="block w-full text-sm text-black/50 file:mr-4 file:py-2 file:px-4 file:rounded file:border-0 file:text-xs file:font-bold file:bg-black/5 file:text-black hover:file:bg-black/10 transition-colors"
+              <textarea
+                rows={2}
+                maxLength={160}
+                value={bannerText}
+                onChange={(e) => setBannerText(e.target.value)}
+                placeholder="اكتب أي جملة أو كلمة أو اقتباس ليظهر في بانر ملفك الشخصي..."
+                className="monochrome-input text-sm resize-none"
               />
-              <p className="mt-1 text-[10px] opacity-30">{t('banner_size_hint', 'للحصول على أفضل النتائج، استخدم صورة بنسبة 16:9 (مثل 2048 × 1152 بكسل)')}</p>
+              <p className="mt-1 text-[10px] opacity-40">سيظهر هذا النص مباشرة في بانر حسابك الشخصي بالخط الذي تختاره أدناه.</p>
             </div>
           </div>
 
+          {/* Typographic Avatar Preview */}
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
-            <div className="relative h-24 w-24 shrink-0 overflow-hidden border-2 border-black/5 bg-black/5">
-              {photoURL ? (
-                <img src={photoURL} alt={displayName} className="h-full w-full object-cover" />
-              ) : (
-                <div 
-                  className="flex h-full w-full items-center justify-center bg-white text-black text-4xl"
-                  style={{ fontFamily: fontFamily }}
-                >
-                  {displayName ? displayName[0].toUpperCase() : (profile.displayName ? profile.displayName[0].toUpperCase() : '?')}
-                </div>
-              )}
+            <div className="relative h-24 w-24 shrink-0 overflow-hidden border-2 border-black/10 bg-white shadow-xs">
+              <TypographicAvatar
+                name={displayName || profile.displayName}
+                fontFamily={fontFamily}
+                size="xl"
+              />
             </div>
 
-            <div className="flex-grow w-full">
-              <label className="block text-xs font-bold uppercase tracking-widest opacity-50 mb-2">{t('profile_picture', 'الصورة الشخصية')}</label>
-              <input 
-                type="file" 
-                accept="image/*"
-                onChange={handleImageUpload}
-                className="block w-full text-sm text-black/50 file:mr-4 file:py-2 file:px-4 file:rounded file:border-0 file:text-xs file:font-bold file:bg-black/5 file:text-black hover:file:bg-black/10 transition-colors"
-              />
+            <div className="flex-grow w-full space-y-1.5">
+              <label className="block text-xs font-bold uppercase tracking-widest opacity-50">صورة الملف الشخصي (الاسم بالخط المختار)</label>
+              <p className="text-xs text-black/60 leading-relaxed">
+                صورة ملفك الشخصي تعرض اسمك المعروض بالخط الذي تختاره أدناه وتظهر لجميع القراء والكتاب.
+              </p>
             </div>
           </div>
 
           <div className="flex-grow">
-              <label className="block text-xs font-bold uppercase tracking-widest opacity-50 mb-2">{t('font_family', 'نوع الخط')}</label>
+              <label className="block text-xs font-bold uppercase tracking-widest opacity-50 mb-2">{t('font_family', 'نوع الخط لاسمك والبانر')}</label>
               <select 
                 value={fontFamily}
                 onChange={(e) => setFontFamily(e.target.value)}
-                className="w-full border-b border-black/10 py-2 outline-none focus:border-black text-xs"
+                className="w-full border-b border-black/10 py-2 outline-none focus:border-black text-xs bg-transparent"
               >
-                <option value="var(--font-serif)">Serif (Amiri)</option>
-                <option value="var(--font-sans)">Sans (Inter)</option>
-                <option value="var(--font-cairo)">Cairo</option>
-                <option value="var(--font-tajawal)">Tajawal</option>
-                <option value="var(--font-lalezar)">Lalezar</option>
+                {PROFILE_FONT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -6505,24 +6124,46 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
               className="monochrome-input flex-grow text-xs font-mono bg-white"
             />
             <button 
+              disabled={verifyingAiKey}
               onClick={async () => {
                 const trimmedKey = customAiKey.trim();
-                if (trimmedKey && trimmedKey.length < 15) {
+                if (!trimmedKey) {
+                  localStorage.removeItem('custom_gemini_api_key');
+                  setHasSavedAiKey(false);
+                  window.dispatchEvent(new Event('roayti-ai-key-updated'));
+                  showToast('تم إزالة مفتاح الذكاء الاصطناعي من هذا المتصفح', 'success');
+                  return;
+                }
+                if (trimmedKey.length < 15) {
                   showToast(t('invalid_gemini_key_len', '⚠️ يرجى التأكد من كتابة مفتاح Google Gemini بشكل صحيح'), 'error');
-                } else {
+                  return;
+                }
+                setVerifyingAiKey(true);
+                try {
+                  const verifyRes = await verifyGeminiApiKey(trimmedKey);
+                  if (!verifyRes?.valid) {
+                    showToast(verifyRes?.error || '⚠️ تعذر تفعيل المفتاح؛ تأكد من صحته في Google AI Studio.', 'error');
+                    return;
+                  }
                   localStorage.setItem('custom_gemini_api_key', trimmedKey);
-                  if (isAdmin && trimmedKey.length >= 15) {
+                  setHasSavedAiKey(true);
+                  window.dispatchEvent(new Event('roayti-ai-key-updated'));
+                  if (isAdmin) {
                     try {
                       await api.saveServerModerationKey(effectiveEmail || 'ahmad.meshaal.2040@gmail.com', trimmedKey, true);
                       setServerModStatus({ hasKey: true, source: 'database' });
                     } catch {}
                   }
-                  showToast(t('key_saved_success', 'تم حفظ وتفعيل مفتاح الذكاء الاصطناعي بنجاح!'), 'success');
+                  showToast('✓ تم التحقق من المفتاح وتفعيله بنجاح! جميع ميزات الذكاء الاصطناعي وتصميم الأغلفة جاهزة الآن.', 'success');
+                } catch (err: any) {
+                  showToast('⚠️ تعذر التحقق من المفتاح: ' + (err?.message || 'خطأ في الاتصال'), 'error');
+                } finally {
+                  setVerifyingAiKey(false);
                 }
               }}
-              className="monochrome-button px-5 py-2 text-xs whitespace-nowrap bg-black text-white"
+              className="monochrome-button px-5 py-2 text-xs whitespace-nowrap bg-black text-white disabled:opacity-50"
             >
-              {t('save_key', 'حفظ وتفعيل')}
+              {verifyingAiKey ? 'جاري الفحص...' : t('save_key', 'حفظ وتفعيل')}
             </button>
           </div>
 
@@ -6535,7 +6176,7 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
             >
               <ExternalLinkIcon size={14} /> {t('get_free_key_link', 'اضغط هنا للحصول على مفتاحك المجاني فوراً من Google AI Studio')}
             </a>
-            {localStorage.getItem('custom_gemini_api_key') ? (
+            {hasSavedAiKey ? (
               <span className="text-[11px] font-bold text-green-700 bg-green-100 px-3 py-1 rounded-full">
                 ✓ {t('key_active', 'المفتاح مفعل وشغال')}
               </span>
@@ -6627,12 +6268,8 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
                 {adminTargetUser && (
                   <div className="flex items-center justify-between p-2.5 bg-emerald-50 rounded-lg border border-emerald-200 mt-2">
                     <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-full overflow-hidden bg-white border border-gray-200 flex items-center justify-center font-bold text-xs">
-                        {adminTargetUser.photoURL ? (
-                          <img src={adminTargetUser.photoURL} alt="" className="w-full h-full object-cover" />
-                        ) : (
-                          adminTargetUser.displayName?.[0] || '?'
-                        )}
+                      <div className="w-8 h-8 rounded-lg overflow-hidden bg-white border border-gray-200 shrink-0">
+                        <TypographicAvatar name={adminTargetUser.displayName} fontFamily={adminTargetUser.fontFamily} size="xs" />
                       </div>
                       <div>
                         <p className="text-xs font-bold text-emerald-950">{adminTargetUser.displayName}</p>
@@ -6658,8 +6295,8 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
                         className="p-2 flex items-center justify-between hover:bg-amber-50 cursor-pointer text-xs"
                       >
                         <div className="flex items-center gap-2">
-                          <div className="w-6 h-6 rounded-full overflow-hidden bg-gray-100 flex items-center justify-center text-[10px] font-bold">
-                            {u.photoURL ? <img src={u.photoURL} alt="" className="w-full h-full object-cover" /> : (u.displayName?.[0] || '?')}
+                          <div className="w-6 h-6 rounded-md overflow-hidden bg-gray-100 shrink-0">
+                            <TypographicAvatar name={u.displayName} fontFamily={u.fontFamily} size="xs" />
                           </div>
                           <span className="font-bold text-gray-900">{u.displayName}</span>
                           <span className="text-[10px] text-gray-400 font-mono">(@{u.username || 'user'})</span>
@@ -6712,125 +6349,7 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
             </div>
           </div>
 
-          {/* Section 2: Manage and Change Users Profile Photos */}
-          <div className="space-y-4 bg-white p-5 rounded-xl border border-amber-200/80 shadow-2xs">
-            <div className="flex items-center gap-2">
-              <Camera size={16} className="text-amber-600" />
-              <h4 className="font-bold text-sm text-gray-900">٢. تعديل وتغيير صور الأشخاص والمستخدمين</h4>
-            </div>
-            <p className="text-xs text-gray-500">
-              يمكنك البحث عن أي حساب على المنصة وتغيير صورته الشخصية مباشرة برفع ملف أو كتابة رابط.
-            </p>
-
-            <div className="relative">
-              <input
-                type="text"
-                value={adminUserQuery}
-                onChange={(e) => handleAdminSearchUsers(e.target.value)}
-                placeholder="ابحث عن المستخدم بالاسم أو اسم المستخدم لتعديل صورته..."
-                className="w-full text-xs px-3 py-2.5 pr-8 rounded-xl border border-gray-300 focus:outline-none focus:border-black"
-              />
-              <Search size={15} className="absolute right-2.5 top-3 text-gray-400" />
-            </div>
-
-            {adminSearchResults.length > 0 && (
-              <div className="space-y-3 max-h-96 overflow-y-auto divide-y divide-gray-100">
-                {adminSearchResults.map((u) => {
-                  const isEditingThis = adminPhotoTargetUid === u.uid;
-                  return (
-                    <div key={u.uid} className="pt-3 first:pt-0 space-y-2">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                          <div className="w-11 h-11 rounded-full overflow-hidden bg-gray-100 border border-gray-200 flex items-center justify-center font-bold text-sm shrink-0">
-                            {u.photoURL ? (
-                              <img src={u.photoURL} alt="" className="w-full h-full object-cover" />
-                            ) : (
-                              u.displayName?.[0] || '?'
-                            )}
-                          </div>
-                          <div>
-                            <h5 className="font-bold text-xs text-gray-900">{u.displayName}</h5>
-                            <p className="text-[10px] text-gray-500 font-mono">@{u.username || 'user'} • UID: {u.uid.slice(0, 10)}...</p>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          {onOpenProfile && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenProfile(u.uid)}
-                              className="text-[10px] px-2.5 py-1.5 rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-50 font-bold cursor-pointer"
-                            >
-                              عرض الملف
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isEditingThis) {
-                                setAdminPhotoTargetUid(null);
-                              } else {
-                                setAdminPhotoTargetUid(u.uid);
-                                setAdminNewPhotoUrl(u.photoURL || '');
-                              }
-                            }}
-                            className="text-[10px] px-3 py-1.5 rounded-lg bg-amber-50 text-amber-900 hover:bg-amber-100 border border-amber-300 font-bold flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Camera size={13} />
-                            <span>{isEditingThis ? 'إغلاق' : 'تغيير الصورة'}</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Photo editing inline panel */}
-                      {isEditingThis && (
-                        <div className="p-3 bg-amber-50/60 rounded-xl border border-amber-200 space-y-3 animate-in fade-in">
-                          <input
-                            type="file"
-                            accept="image/*"
-                            ref={adminFileInputRef}
-                            onChange={(e) => handleAdminFileUpload(u.uid, e)}
-                            className="hidden"
-                          />
-                          <div className="flex flex-col sm:flex-row gap-2">
-                            <button
-                              type="button"
-                              onClick={() => adminFileInputRef.current?.click()}
-                              disabled={adminPhotoUploading}
-                              className="py-2 px-3 bg-white border border-dashed border-gray-300 hover:border-black rounded-lg text-xs font-bold text-gray-700 flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
-                            >
-                              <Upload size={13} />
-                              <span>رفع صورة من الجهاز</span>
-                            </button>
-                            <div className="flex-1 flex gap-2">
-                              <input
-                                type="text"
-                                value={adminNewPhotoUrl}
-                                onChange={(e) => setAdminNewPhotoUrl(e.target.value)}
-                                placeholder="أو الصق رابط صورة مباشر (URL)..."
-                                className="flex-1 text-xs px-3 py-2 rounded-lg border border-gray-300 bg-white focus:outline-none focus:border-black"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleAdminUpdateUserPhoto(u.uid, adminNewPhotoUrl)}
-                                disabled={adminPhotoUploading || !adminNewPhotoUrl.trim()}
-                                className="monochrome-button text-xs px-4 py-2 rounded-lg !bg-amber-600 hover:!bg-amber-700 !text-white flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                              >
-                                {adminPhotoUploading ? <RefreshCw size={13} className="animate-spin" /> : <Check size={13} />}
-                                <span>حفظ</span>
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Section 3: Islamic Sharia Admin Approval Queue (No automatic blocking) */}
+          {/* Section 2: Islamic Sharia Admin Approval Queue for Covers (No automatic blocking) */}
           <div className="space-y-4 bg-white p-5 rounded-xl border border-red-200/80 shadow-2xs">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-2">
@@ -7026,14 +6545,8 @@ const SearchView = ({ query, results, loading, onOpenNovel, onOpenProfile }: {
                     onClick={() => onOpenProfile(user.uid)}
                     className="monochrome-card flex items-center gap-4 transition-all hover:border-black"
                   >
-                    <div className="h-12 w-12 shrink-0 overflow-hidden rounded-full bg-black/5">
-                      {user.photoURL ? (
-                        <img src={user.photoURL} alt={user.displayName} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-black/20">
-                          <UserIcon size={24} />
-                        </div>
-                      )}
+                    <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-black/10 bg-white">
+                      <TypographicAvatar name={user.displayName} fontFamily={user.fontFamily} size="md" />
                     </div>
                     <div className="text-right">
                       <div className="font-bold">{user.displayName}</div>
@@ -7095,6 +6608,8 @@ const CharacterManager = ({ novel, onBack, showToast }: { novel: Novel, onBack: 
   const [showAdd, setShowAdd] = useState(false);
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<'protagonist' | 'antagonist' | 'supporting'>('protagonist');
+  const [newDescription, setNewDescription] = useState('');
+  const [suggestingChar, setSuggestingChar] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const handleCopyChar = (char: Character) => {
@@ -7110,6 +6625,30 @@ const CharacterManager = ({ novel, onBack, showToast }: { novel: Novel, onBack: 
       .catch(console.error);
   }, [novel.id]);
 
+  const handleAiSuggestChar = async () => {
+    setSuggestingChar(true);
+    try {
+      const suggestion = await suggestCharacter(
+        `${novel.title} - ${novel.summary || ''}`,
+        t(newRole),
+        novel.language || 'ar'
+      );
+      if (suggestion) {
+        const lines = suggestion.split('\n').map((l: string) => l.trim()).filter(Boolean);
+        const nameLine = lines.find((l: string) => /^(Name|الاسم)\s*:/i.test(l));
+        if (nameLine && !newName.trim()) {
+          setNewName(nameLine.replace(/^(Name|الاسم)\s*:\s*/i, '').replace(/[*_]/g, '').trim());
+        }
+        setNewDescription(suggestion);
+        showToast('تم اقتراح الشخصية بالذكاء الاصطناعي ✓', 'success');
+      }
+    } catch (e: any) {
+      showToast(getAiErrorMessage(e), 'error');
+    } finally {
+      setSuggestingChar(false);
+    }
+  };
+
   const addChar = async () => {
     if (!newName) return;
     try {
@@ -7118,10 +6657,11 @@ const CharacterManager = ({ novel, onBack, showToast }: { novel: Novel, onBack: 
         name: newName,
         role: newRole,
         traits: '',
-        description: '',
+        description: newDescription.trim(),
       });
       if (created) setCharacters(prev => [created as Character, ...prev]);
       setNewName('');
+      setNewDescription('');
       setShowAdd(false);
     } catch (e: any) {
       showToast('فشل في إضافة الشخصية: ' + e.message, 'error');
@@ -7195,6 +6735,27 @@ const CharacterManager = ({ novel, onBack, showToast }: { novel: Novel, onBack: 
                   <option value="antagonist">{t('antagonist')}</option>
                   <option value="supporting">{t('supporting')}</option>
                 </select>
+              </div>
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="block text-xs font-bold uppercase tracking-widest opacity-50">{t('description', 'الوصف والسمات')}</label>
+                  <button
+                    type="button"
+                    onClick={handleAiSuggestChar}
+                    disabled={suggestingChar}
+                    className="flex items-center gap-1 text-[10px] font-bold text-purple-600 hover:text-purple-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {suggestingChar ? <RefreshCw size={10} className="animate-spin" /> : <Sparkles size={10} />}
+                    <span>اقتراح بالذكاء الاصطناعي</span>
+                  </button>
+                </div>
+                <textarea
+                  rows={3}
+                  value={newDescription}
+                  onChange={e => setNewDescription(e.target.value)}
+                  className="monochrome-input text-xs resize-none"
+                  placeholder="وصف الشخصية ودوافعها وسماتها..."
+                />
               </div>
               <div className="flex gap-4 pt-4">
                 <button onClick={addChar} className="monochrome-button flex-grow">{t('add')}</button>

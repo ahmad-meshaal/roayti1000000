@@ -916,40 +916,125 @@ function sanitizeIslamicContent(text2) {
 
 // api-server/src/routes/gemini.ts
 var router2 = (0, import_express2.Router)();
+function cleanKey(k) {
+  return (k || "").trim().replace(/^["']|["']$/g, "").replace(/[\r\n\t]/g, "");
+}
+function resolveApiKeys(req, bodyUserKey, configUserKey) {
+  const headerKey = cleanKey(req.headers?.["x-gemini-api-key"]);
+  const clientKey = cleanKey(bodyUserKey || configUserKey || headerKey);
+  const serverKey = cleanKey(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY);
+  const keys = [clientKey, serverKey].filter((k, i, arr) => k && k.length > 10 && arr.indexOf(k) === i);
+  return { keys, userProvided: clientKey.length > 10 };
+}
+function formatGeminiError(errMsg) {
+  const lower = errMsg.toLowerCase();
+  if (lower.includes("api_key_invalid") || lower.includes("api key not valid") || lower.includes("invalid api key")) {
+    return {
+      status: 400,
+      error: "\u26A0\uFE0F \u0645\u0641\u062A\u0627\u062D Gemini \u0627\u0644\u0645\u062F\u062E\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0648\u062C\u0647 \u0625\u0644\u0649 \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB \u0648\u0627\u0644\u062A\u0623\u0643\u062F \u0645\u0646 \u0646\u0633\u062E\u0647 \u0628\u0634\u0643\u0644 \u0635\u062D\u064A\u062D \u0645\u0646 Google AI Studio."
+    };
+  }
+  if (lower.includes("resource_exhausted") || lower.includes("quota") || lower.includes("429")) {
+    return {
+      status: 429,
+      error: "\u26A0\uFE0F \u062A\u0645 \u0627\u0633\u062A\u0647\u0644\u0627\u0643 \u0627\u0644\u062D\u0635\u0629 \u0627\u0644\u0645\u062A\u0627\u062D\u0629 \u0644\u0645\u0641\u062A\u0627\u062D Gemini \u062D\u0627\u0644\u064A\u0627\u064B. \u0627\u0646\u062A\u0638\u0631 \u0642\u0644\u064A\u0644\u0627\u064B \u062B\u0645 \u0623\u0639\u062F \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0623\u0648 \u0627\u0633\u062A\u062E\u062F\u0645 \u0645\u0641\u062A\u0627\u062D\u0627\u064B \u0622\u062E\u0631 \u0641\u064A \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB."
+    };
+  }
+  return {
+    status: 500,
+    error: `\u26A0\uFE0F \u062A\u0639\u0630\u0631 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u0637\u0644\u0628 \u0639\u0628\u0631 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A (${errMsg}). \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0645\u0641\u062A\u0627\u062D\u0643 \u0641\u064A \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB.`
+  };
+}
+function containsDisallowedVisualRequest(text2) {
+  if (!text2 || typeof text2 !== "string") return null;
+  const lower = text2.toLowerCase();
+  const livingBeingAr = /(?:إنسان|انسان|بشر|رجل|امرأة|امراة|فتاة|بنت|ولد|شاب|طفل|طفلة|وجه|عيون|عينان|شخصية|أشخاص|اشخاص|أبطال|محارب|فارس|ملك|ملكة|أمير|أميرة|ساحر|ساحرة|حيوان|طير|طائر|طيور|نسر|صقر|غراب|بومة|أسد|نمر|ذئب|ثعلب|حصان|خيل|قطة|قط|كلب|تنين|وحش|كائن|شبح|ملاك|ملائكة|شيطان|عفريت|جن|جني|هيكل عظمي|جمجمة|تمثال)/u;
+  const livingBeingEn = /\b(human|person|people|man|men|woman|women|girl|boy|child|kid|portrait|face|eyes|hand|hands|body|silhouette of a person|warrior|knight|king|queen|prince|princess|wizard|witch|animal|bird|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|cat|dog|dragon|monster|creature|angel|demon|ghost|skull|skeleton|statue|character figure)\b/i;
+  if (livingBeingAr.test(text2) || livingBeingEn.test(lower)) {
+    return "\u26D4 \u0645\u0645\u0646\u0648\u0639 \u062A\u0648\u0644\u064A\u062F \u0623\u063A\u0644\u0641\u0629 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D (\u0623\u0634\u062E\u0627\u0635\u060C \u0648\u062C\u0648\u0647\u060C \u0639\u064A\u0648\u0646\u060C \u062D\u064A\u0648\u0627\u0646\u0627\u062A\u060C \u0637\u064A\u0648\u0631\u060C \u0623\u0648 \u0643\u0627\u0626\u0646\u0627\u062A \u062D\u064A\u0629). \u064A\u0631\u062C\u0649 \u0648\u0635\u0641 \u0645\u0634\u0647\u062F \u0637\u0628\u064A\u0639\u064A \u0623\u0648 \u0645\u0639\u0645\u0627\u0631\u064A \u0623\u0648 \u0631\u0645\u0632\u064A \u062E\u0627\u0644\u064D \u0645\u0646 \u0627\u0644\u0643\u0627\u0626\u0646\u0627\u062A \u0627\u0644\u062D\u064A\u0629.";
+  }
+  const shirkOrMockeryAr = /(?:صنم|أصنام|وثن|أوثان|إله|آلهة|الهة|تأليه|ألوهية|صليب|طلاسم|شعوذة|طقوس سحر|استهزاء|سخرية|إساءة|قرآن ممزق|مسجد محترق)/u;
+  const shirkOrMockeryEn = /\b(idol|idols|pagan|god|gods|goddess|deity|crucifix|cross symbol|pentagram|occult|satanic|witchcraft ritual|mockery of religion|blasphemy)\b/i;
+  if (shirkOrMockeryAr.test(text2) || shirkOrMockeryEn.test(lower) || containsShirkOrProhibited(text2)) {
+    return "\u26D4 \u0645\u0645\u0646\u0648\u0639 \u062A\u0648\u0644\u064A\u062F \u0623\u063A\u0644\u0641\u0629 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0631\u0645\u0648\u0632 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0648\u062B\u0646\u064A\u0629 \u0623\u0648 \u0627\u0633\u062A\u0647\u0632\u0627\u0621 \u0628\u0627\u0644\u062F\u064A\u0646. \u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0648\u0635\u0641 \u0623\u062F\u0628\u064A \u0645\u062A\u0648\u0627\u0641\u0642 \u0645\u0639 \u0627\u0644\u0642\u064A\u0645 \u0627\u0644\u0625\u0633\u0644\u0627\u0645\u064A\u0629.";
+  }
+  return null;
+}
+router2.post("/gemini/verify-key", async (req, res) => {
+  try {
+    const bodyKey = req.body?.apiKey || "";
+    const { keys } = resolveApiKeys(req, bodyKey);
+    if (keys.length === 0) {
+      res.status(400).json({ valid: false, error: "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0623\u0648\u0644\u0627\u064B" });
+      return;
+    }
+    const activeKey = keys[0];
+    const candidateModels = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+    let lastError = null;
+    for (const m of candidateModels) {
+      try {
+        const ai = new import_genai.GoogleGenAI({ apiKey: activeKey });
+        const result = await ai.models.generateContent({
+          model: m,
+          contents: [{ role: "user", parts: [{ text: "Reply with OK" }] }],
+          config: { maxOutputTokens: 10, temperature: 0 }
+        });
+        if (result && result.text) {
+          return res.json({ valid: true, modelUsed: m, message: "\u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0628\u0646\u062C\u0627\u062D \u2713" });
+        }
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    const formatted = formatGeminiError(lastError?.message || "Invalid key");
+    return res.status(formatted.status).json({ valid: false, error: formatted.error });
+  } catch (err) {
+    res.status(500).json({ valid: false, error: err?.message || "Verification failed" });
+  }
+});
 router2.post("/gemini/generate", async (req, res) => {
-  const { model = "gemini-2.5-flash", contents, config } = req.body;
-  if (!contents || !Array.isArray(contents)) {
+  const { model = "gemini-2.5-flash", contents, config, userApiKey: topLevelUserKey } = req.body;
+  if (!contents) {
     res.status(400).json({ error: "\u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0637\u0644\u0628 (contents) \u0645\u0637\u0644\u0648\u0628" });
+    return;
+  }
+  const normalizedContents = typeof contents === "string" ? [{ role: "user", parts: [{ text: contents }] }] : contents;
+  if (!Array.isArray(normalizedContents)) {
+    res.status(400).json({ error: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629" });
+    return;
+  }
+  const { userApiKey: configUserKey, ...cleanConfig } = config || {};
+  const { keys: availableKeys, userProvided } = resolveApiKeys(
+    req,
+    topLevelUserKey,
+    typeof configUserKey === "string" ? configUserKey : void 0
+  );
+  if (availableKeys.length === 0) {
+    res.status(400).json({
+      error: "\u26A0\uFE0F \u0644\u0645 \u064A\u062A\u0645 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0648\u062C\u0647 \u0625\u0644\u0649 \u0635\u0641\u062D\u0629 \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB \u0648\u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0627\u0644\u062E\u0627\u0635 \u0628\u0643 \u0645\u0646 Google AI Studio \u0648\u062A\u0641\u0639\u064A\u0644\u0647."
+    });
     return;
   }
   const islamicInstruction = `
 
 [\u0625\u0631\u0634\u0627\u062F \u0623\u062F\u0628\u064A \u0648\u0623\u0633\u0644\u0648\u0628\u064A \u0625\u0644\u0632\u0627\u0645\u064A \u0644\u0644\u0633\u064A\u0627\u0642:
-- \u064A\u064F\u0645\u0646\u0639 \u0645\u0646\u0639\u0627\u064B \u0628\u0627\u062A\u0627\u064B \u0630\u0643\u0631 \u0623\u064A \u0623\u0644\u0641\u0627\u0638 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0622\u0644\u0647\u0629 \u0628\u0627\u0637\u0644\u0629 \u0623\u0648 \u0627\u062F\u0639\u0627\u0621\u0627\u062A \u0623\u0644\u0648\u0647\u064A\u0629 \u0644\u0644\u0643\u0627\u0626\u0646\u0627\u062A \u0625\u0637\u0644\u0627\u0642\u0627\u064B.
+- \u064A\u064F\u0645\u0646\u0639 \u0645\u0646\u0639\u0627\u064B \u0628\u0627\u062A\u0627\u064B \u0630\u0643\u0631 \u0623\u064A \u0623\u0644\u0641\u0627\u0638 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0622\u0644\u0647\u0629 \u0628\u0627\u0637\u0644\u0629 \u0623\u0648 \u0627\u062F\u0639\u0627\u0621\u0627\u062A \u0623\u0644\u0648\u0647\u064A\u0629 \u0644\u0644\u0643\u0627\u0626\u0646\u0627\u062A \u0625\u0637\u0644\u0627\u0642\u0627\u064B \u0623\u0648 \u0623\u064A \u0627\u0633\u062A\u0647\u0632\u0627\u0621 \u0628\u0627\u0644\u062F\u064A\u0646.
 - \u0627\u062C\u0639\u0644 \u0627\u0644\u062A\u0639\u0628\u064A\u0631\u0627\u062A \u0645\u062A\u0646\u0627\u063A\u0645\u0629 \u062A\u0645\u0627\u0645\u0627\u064B \u0645\u0639 \u0633\u064A\u0627\u0642 \u0627\u0644\u0645\u0634\u0647\u062F \u0648\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 \u0627\u0644\u0641\u0635\u064A\u062D \u0648\u0627\u0644\u0645\u0644\u062D\u0645\u064A:
   * \u0641\u064A \u0627\u0644\u0642\u0648\u0649 \u0648\u0627\u0644\u0639\u0646\u0627\u0635\u0631 \u0648\u0627\u0644\u0645\u0639\u0627\u0631\u0643: \u0627\u0633\u062A\u062E\u062F\u0645 \u0623\u0644\u0642\u0627\u0628\u0627\u064B \u0641\u062E\u0645\u0629 \u0645\u062A\u0633\u0642\u0629 \u0645\u062B\u0644 (\u0633\u064A\u062F \u0627\u0644\u0631\u0639\u062F / \u0639\u0627\u0647\u0644 \u0627\u0644\u0635\u0648\u0627\u0639\u0642 / \u0623\u0645\u064A\u0631 \u0627\u0644\u062D\u0631\u0628 / \u0633\u064A\u062F \u0627\u0644\u0646\u0635\u0627\u0644 / \u062D\u0627\u0635\u062F \u0627\u0644\u0623\u0631\u0648\u0627\u062D / \u0633\u064A\u062F \u0627\u0644\u0623\u0639\u0645\u0627\u0642 / \u0633\u0644\u0637\u0627\u0646 \u0627\u0644\u0631\u064A\u0627\u062D) \u0628\u062F\u0644\u0627\u064B \u0645\u0646 (\u0625\u0644\u0647 \u0643\u0630\u0627).
   * \u0641\u064A \u0627\u0644\u0623\u0639\u0631\u0627\u0642 \u0627\u0644\u0642\u062F\u064A\u0645\u0629 \u0648\u0627\u0644\u0623\u0632\u0645\u0646\u0629: \u0627\u0633\u062A\u062E\u062F\u0645 (\u0627\u0644\u062C\u0628\u0627\u0628\u0631\u0629 \u0627\u0644\u0642\u062F\u0627\u0645\u0649 / \u0627\u0644\u0643\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0623\u0632\u0644\u064A\u0629 / \u0627\u0644\u0623\u0633\u064A\u0627\u062F \u0627\u0644\u0623\u0648\u0627\u0626\u0644 / \u0639\u0647\u062F \u0627\u0644\u0623\u0633\u0627\u0637\u064A\u0631 / \u0635\u0631\u062D \u0627\u0644\u0623\u062C\u062F\u0627\u062F / \u0633\u0644\u0627\u0644\u0629 \u0627\u0644\u0646\u0628\u0644\u0627\u0621) \u0628\u062F\u0644\u0627\u064B \u0645\u0646 (\u0627\u0644\u0622\u0644\u0647\u0629 / \u0623\u0646\u0635\u0627\u0641 \u0622\u0644\u0647\u0629 / \u0645\u0639\u0628\u062F \u0627\u0644\u0622\u0644\u0647\u0629 / \u0639\u0635\u0631 \u0627\u0644\u0622\u0644\u0647\u0629).
   * \u0641\u064A \u0627\u0644\u062D\u0648\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u0642\u0633\u0645: \u0627\u0633\u062A\u062E\u062F\u0645 (\u0628\u062D\u0642 \u0627\u0644\u0633\u0645\u0627\u0621! / \u0623\u0642\u0633\u0645 \u0628\u0634\u0631\u0641\u064A / \u0648\u064A\u062D\u0643! / \u064A\u0627 \u0644\u0644\u0647\u0648\u0644!) \u0628\u062F\u0644\u0627\u064B \u0645\u0646 \u0627\u0644\u0627\u0633\u062A\u0642\u0633\u0627\u0645 \u0628\u0627\u0644\u0622\u0644\u0647\u0629.
   * \u0641\u064A \u0627\u0644\u062E\u0636\u0648\u0639 \u0648\u0627\u0644\u062A\u0639\u0638\u064A\u0645: \u0627\u062C\u0639\u0644 \u0627\u0644\u0645\u0634\u0627\u0639\u0631 \u062A\u0639\u0638\u064A\u0645\u0627\u064B \u0648\u0625\u062C\u0644\u0627\u0644\u0627\u064B \u0623\u0648 \u0648\u0644\u0627\u0621\u064B \u0648\u0637\u0627\u0639\u0629 \u0644\u0633\u0644\u0637\u0627\u0646 \u0627\u0644\u0642\u0627\u0626\u062F \u0623\u0648 \u0627\u0644\u062C\u0628\u0627\u0631\u060C \u0648\u062A\u062C\u0646\u0628 \u0623\u0644\u0641\u0627\u0638 \u0627\u0644\u0639\u0628\u0627\u062F\u0629 \u0648\u0627\u0644\u0633\u062C\u0648\u062F \u0644\u0644\u0643\u0627\u0626\u0646\u0627\u062A.
   * \u0627\u062D\u0631\u0635 \u0639\u0644\u0649 \u062A\u062F\u0641\u0642 \u0627\u0644\u0633\u0631\u062F \u0627\u0644\u0623\u062F\u0628\u064A \u0627\u0644\u0639\u0631\u0628\u064A \u0627\u0644\u0628\u0644\u064A\u063A \u0628\u062D\u064A\u062B \u062A\u0628\u062F\u0648 \u0627\u0644\u0639\u0628\u0627\u0631\u0627\u062A \u0637\u0628\u064A\u0639\u064A\u0629 \u0648\u062C\u0630\u0627\u0628\u0629 \u0648\u0631\u0641\u064A\u0639\u0629 \u0627\u0644\u0645\u0633\u062A\u0648\u0649 \u0648\u0645\u062A\u0633\u0642\u0629 \u0645\u0639 \u0633\u064A\u0627\u0642 \u0627\u0644\u0623\u062D\u062F\u0627\u062B \u062F\u0648\u0646 \u0646\u0634\u0627\u0632.]`;
-  const safeContents = contents.map((c) => ({
+  const safeContents = normalizedContents.map((c) => ({
     ...c,
-    parts: c.parts.map((p) => ({
+    parts: (c.parts || []).map((p) => ({
       ...p,
       text: p.text ? p.text + (c.role === "user" ? islamicInstruction : "") : p.text
     }))
   }));
-  const userApiKey = config?.userApiKey || "";
-  const serverKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || "").trim();
-  const cleanKey = (k) => k.trim().replace(/^["']|["']$/g, "").replace(/[\r\n\t]/g, "");
-  const availableKeys = [userApiKey, serverKey].map(cleanKey).filter((k, i, arr) => k && k.length > 10 && arr.indexOf(k) === i);
-  if (availableKeys.length === 0) {
-    res.status(400).json({
-      error: "\u26A0\uFE0F \u0644\u0645 \u064A\u062A\u0645 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0648\u062C\u0647 \u0625\u0644\u0649 \u0635\u0641\u062D\u0629 \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB \u0648\u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0627\u0644\u062E\u0627\u0635 \u0628\u0643 \u0644\u062A\u0641\u0639\u064A\u0644 \u0643\u0627\u0641\u0629 \u0645\u064A\u0632\u0627\u062A \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A."
-    });
-    return;
-  }
-  const candidateModels = ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-2.5-flash", "gemini-1.5-pro", model].filter((m, i, arr) => m && arr.indexOf(m) === i);
+  const candidateModels = [model, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"].filter(
+    (m, i, arr) => m && arr.indexOf(m) === i
+  );
   let lastError = null;
   for (const activeKey of availableKeys) {
     for (const currentModel of candidateModels) {
@@ -959,15 +1044,15 @@ router2.post("/gemini/generate", async (req, res) => {
           model: currentModel,
           contents: safeContents,
           config: {
-            temperature: config?.temperature ?? 0.7,
-            maxOutputTokens: config?.maxOutputTokens ?? 8192,
+            temperature: cleanConfig?.temperature ?? 0.7,
+            maxOutputTokens: cleanConfig?.maxOutputTokens ?? 8192,
             safetySettings: [
               { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
               { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
               { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
               { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_ONLY_HIGH" }
             ],
-            ...config
+            ...cleanConfig
           }
         });
         if (response && response.text && response.text.trim()) {
@@ -976,25 +1061,221 @@ router2.post("/gemini/generate", async (req, res) => {
         }
       } catch (err) {
         lastError = err;
-        req.log.warn({ currentModel, err: err?.message }, "Model/key generation failed, trying next candidate");
+        const msg = (err?.message || "").toLowerCase();
+        req.log.warn({ currentModel, err: err?.message }, "Model generation failed, trying next candidate");
+        if (userProvided && (msg.includes("api_key_invalid") || msg.includes("api key not valid"))) {
+          const formatted2 = formatGeminiError(err?.message || "");
+          return res.status(formatted2.status).json({ error: formatted2.error });
+        }
       }
     }
   }
   req.log.error({ err: lastError }, "Google Gemini API error on all keys and models");
-  const errMsg = lastError?.message || String(lastError || "Unknown error");
-  if (errMsg.includes("API_KEY_INVALID") || errMsg.includes("API key not valid") || errMsg.includes("invalid api key")) {
-    return res.status(400).json({
-      error: "\u26A0\uFE0F \u0645\u0641\u062A\u0627\u062D Gemini \u0627\u0644\u0645\u062F\u062E\u0644 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0648\u062C\u0647 \u0625\u0644\u0649 \u0635\u0641\u062D\u0629 \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB \u0648\u0627\u0644\u062A\u0623\u0643\u062F \u0645\u0646 \u0646\u0633\u062E\u0647 \u0648\u0644\u0635\u0642\u0647 \u0628\u0634\u0643\u0644 \u0635\u062D\u064A\u062D \u0645\u0646 Google AI Studio."
+  const formatted = formatGeminiError(lastError?.message || "Unknown error");
+  return res.status(formatted.status).json({ error: formatted.error });
+});
+router2.post("/gemini/generate-cover", async (req, res) => {
+  try {
+    const {
+      title = "",
+      description = "",
+      genre = "drama",
+      language = "ar",
+      userApiKey: bodyKey
+    } = req.body;
+    const cleanTitle = String(title || "").trim();
+    const cleanDesc = String(description || "").trim();
+    if (!cleanTitle) {
+      return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 \u0623\u0648\u0644\u0627\u064B \u0644\u064A\u064F\u0643\u062A\u0628 \u0639\u0644\u0649 \u0627\u0644\u063A\u0644\u0627\u0641." });
+    }
+    if (!cleanDesc || cleanDesc.length < 3) {
+      return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0648\u0635\u0641 \u0644\u0644\u063A\u0644\u0627\u0641 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0644\u064A\u0642\u0648\u0645 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0628\u062A\u0635\u0645\u064A\u0645\u0647." });
+    }
+    const { keys } = resolveApiKeys(req, bodyKey);
+    if (keys.length === 0) {
+      return res.status(400).json({
+        error: "\u26A0\uFE0F \u0644\u062A\u0648\u0644\u064A\u062F \u063A\u0644\u0627\u0641 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A\u060C \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0648\u062C\u0647 \u0625\u0644\u0649 \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB \u0648\u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0627\u0644\u062E\u0627\u0635 \u0628\u0643 \u0645\u0646 Google AI Studio \u0648\u062A\u0641\u0639\u064A\u0644\u0647."
+      });
+    }
+    const deterministicReject = containsDisallowedVisualRequest(cleanDesc);
+    if (deterministicReject) {
+      return res.status(400).json({ error: deterministicReject, rejected: true });
+    }
+    const activeKey = keys[0];
+    const ai = new import_genai.GoogleGenAI({ apiKey: activeKey });
+    const reviewPrompt = `You are a strict Islamic art director and content safety reviewer for a book cover generator.
+Analyze this user cover description:
+Novel Title: "${cleanTitle}"
+Genre: "${genre}"
+Language: "${language}"
+User Description: "${cleanDesc}"
+
+STRICT RULES (NO EXCEPTIONS):
+1. REJECT if the description asks for or implies ANY living being with a soul (\u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D): humans, men, women, boys, girls, children, faces, eyes, hands, body parts, human silhouettes, shadows of people, animals, birds, insects, dragons, monsters, mythical creatures, angels, demons, ghosts, skulls, skeletons, or statues/figurines of living beings.
+2. REJECT if it contains or asks for shirk (\u0634\u0631\u0643), polytheism, pagan gods, idols, crosses, occult/witchcraft/magic pentagrams or talismans.
+3. REJECT if it mocks or disrespects religion, Islam, Quran, prophets, or sacred religious concepts.
+
+If REJECTED, respond with JSON only:
+{"allowed": false, "reasonAr": "\u0633\u0628\u0628 \u0627\u0644\u0631\u0641\u0636 \u0628\u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0628\u0634\u0643\u0644 \u0648\u0627\u0636\u062D \u0648\u0645\u0647\u0630\u0628"}
+
+If ALLOWED, write a detailed artistic English prompt for a vertical portrait book cover (3:4) that:
+- Depicts ONLY inanimate atmospheric scenery, architecture, nature (mountains, deserts, oceans, forests without creatures, night sky, moon, clouds, fog, rain, sunlight), and atmospheric objects (ancient books, lanterns, parchment, keys, gates, castles, embers, light beams, geometric/arabesque art).
+- Explicitly enforces ZERO humans, ZERO faces, ZERO silhouettes of people, ZERO animals, ZERO birds, ZERO living creatures, ZERO shirk/occult symbols, ZERO religious mockery.
+- Explicitly instructs the image model to render the exact book title text "${cleanTitle}" clearly and legibly in bold, elegant literary book-cover typography (for Arabic text, clean artistic Arabic calligraphy/display script) centered near the top or center-upper third of the cover.
+
+Respond with valid JSON ONLY:
+{"allowed": true, "imagePrompt": "..."}`;
+    let safeImagePrompt = "";
+    try {
+      const reviewResp = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: [{ role: "user", parts: [{ text: reviewPrompt }] }],
+        config: { temperature: 0.2, maxOutputTokens: 1024 }
+      });
+      const rawJson = (reviewResp.text || "").replace(/```json\n?|\n?```/g, "").trim();
+      const parsed = JSON.parse(rawJson);
+      if (parsed && parsed.allowed === false) {
+        return res.status(400).json({
+          error: parsed.reasonAr || "\u26D4 \u0627\u0644\u0648\u0635\u0641 \u064A\u062A\u0636\u0645\u0646 \u0639\u0646\u0627\u0635\u0631 \u063A\u064A\u0631 \u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627 (\u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D \u0623\u0648 \u0631\u0645\u0648\u0632 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0625\u0633\u0627\u0621\u0629 \u062F\u064A\u0646\u064A\u0629). \u064A\u0631\u062C\u0649 \u0648\u0635\u0641 \u0645\u0634\u0647\u062F \u062E\u0627\u0644\u064D \u0645\u0646 \u0627\u0644\u0643\u0627\u0626\u0646\u0627\u062A \u0627\u0644\u062D\u064A\u0629.",
+          rejected: true
+        });
+      }
+      if (parsed && typeof parsed.imagePrompt === "string" && parsed.imagePrompt.trim()) {
+        safeImagePrompt = parsed.imagePrompt.trim();
+      }
+    } catch (reviewErr) {
+      const msg = (reviewErr?.message || "").toLowerCase();
+      if (msg.includes("api_key_invalid") || msg.includes("api key not valid")) {
+        const formatted = formatGeminiError(reviewErr?.message || "");
+        return res.status(formatted.status).json({ error: formatted.error });
+      }
+    }
+    if (!safeImagePrompt) {
+      safeImagePrompt = `Vertical portrait literary book cover design (aspect ratio 3:4). Atmospheric, moody, inanimate scene inspired by: "${cleanDesc}". Include the exact book title "${cleanTitle}" written clearly in bold, elegant high-contrast calligraphy typography on the cover. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO creatures, NO idols, NO crosses, NO occult or religious mockery symbols. Pure scenery, architecture, atmospheric lighting, and typography only.`;
+    }
+    const strictSuffix = ` Mandatory visual constraints: absolutely zero humans, zero people, zero faces, zero silhouettes of living beings, zero animals, zero birds, zero creatures, zero statues of living beings, zero idols, zero crosses, zero occult symbols, zero religious disrespect. Only inanimate nature, architecture, atmospheric lighting, inanimate objects, and clear book cover title "${cleanTitle}".`;
+    const tryGenerateCoverBytes = async (promptToUse) => {
+      const geminiImageModels = [
+        "gemini-2.5-flash-image",
+        "gemini-2.0-flash-exp-image-generation",
+        "gemini-2.0-flash-preview-image-generation"
+      ];
+      let imgErr = null;
+      for (const imgModel of geminiImageModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model: imgModel,
+            contents: [{ role: "user", parts: [{ text: promptToUse }] }],
+            config: {
+              responseModalities: ["IMAGE", "TEXT"],
+              imageConfig: { aspectRatio: "3:4" }
+            }
+          });
+          const parts = response.candidates?.[0]?.content?.parts || [];
+          const imagePart = parts.find((p) => p?.inlineData?.data);
+          if (imagePart?.inlineData?.data) {
+            return {
+              mimeType: imagePart.inlineData.mimeType || "image/png",
+              data: imagePart.inlineData.data
+            };
+          }
+        } catch (err) {
+          imgErr = err;
+          req.log.warn({ imgModel, err: err?.message }, "Gemini image generation attempt failed");
+        }
+      }
+      const imagenModels = ["imagen-3.0-generate-002", "imagen-4.0-generate-001"];
+      for (const imagenModel of imagenModels) {
+        try {
+          if (typeof ai.models.generateImages === "function") {
+            const imgRes = await ai.models.generateImages({
+              model: imagenModel,
+              prompt: promptToUse,
+              config: { numberOfImages: 1, aspectRatio: "3:4" }
+            });
+            const bytes = imgRes?.generatedImages?.[0]?.image?.imageBytes;
+            if (bytes) {
+              return { mimeType: "image/png", data: bytes };
+            }
+          }
+        } catch (err) {
+          imgErr = err;
+          req.log.warn({ imagenModel, err: err?.message }, "Imagen generation attempt failed");
+        }
+      }
+      if (imgErr) throw imgErr;
+      return null;
+    };
+    const verifyGeneratedCoverSafe = async (mimeType, base64Data) => {
+      try {
+        const auditResp = await ai.models.generateContent({
+          model: "gemini-2.5-flash",
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `Strict Islamic visual safety check for a novel cover. Inspect this image carefully and reject if it contains ANY of:
+1. Living beings with souls (\u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D): humans, faces, eyes, hands, body figures, person silhouettes, animals, birds, insects, dragons, monsters, creatures, or statues of living beings.
+2. Shirk (\u0634\u0631\u0643) or forbidden symbols: idols, pagan gods, crosses, pentagrams, witchcraft/magic circles, or polytheistic symbols.
+3. Mockery or disrespect of religion (\u0627\u0633\u062A\u0647\u0632\u0627\u0621 \u0628\u0627\u0644\u062F\u064A\u0646).
+Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reason"}.`
+                },
+                {
+                  inlineData: { mimeType, data: base64Data }
+                }
+              ]
+            }
+          ],
+          config: { temperature: 0.1, maxOutputTokens: 256 }
+        });
+        const cleanAudit = (auditResp.text || "").replace(/```json\n?|\n?```/g, "").trim();
+        const parsedAudit = JSON.parse(cleanAudit);
+        return {
+          safe: parsedAudit?.safe !== false,
+          reason: parsedAudit?.reason
+        };
+      } catch {
+        return { safe: true };
+      }
+    };
+    let generated = await tryGenerateCoverBytes(safeImagePrompt + strictSuffix);
+    if (!generated) {
+      return res.status(500).json({ error: "\u26A0\uFE0F \u0644\u0645 \u064A\u064F\u0631\u062C\u0639 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0635\u0648\u0631\u0629 \u0644\u0644\u063A\u0644\u0627\u0641. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0628\u0648\u0635\u0641 \u0623\u0648\u0636\u062D \u0623\u0648 \u0627\u0644\u062A\u0623\u0643\u062F \u0645\u0646 \u0635\u0644\u0627\u062D\u064A\u0627\u062A \u0645\u0641\u062A\u0627\u062D Google AI Studio." });
+    }
+    let check = await verifyGeneratedCoverSafe(generated.mimeType, generated.data);
+    if (!check.safe) {
+      const ultraSafePrompt = `Minimalist atmospheric book cover artwork (3:4 portrait). Pure inanimate landscape and sky geometry (dramatic horizon, clouds, lantern light, ancient archway or desert dunes under starry night sky), completely empty of any people, faces, silhouettes, animals, birds, creatures, idols, crosses or magic symbols. Prominent elegant literary book title "${cleanTitle}" centered nicely at the top.`;
+      const retryGenerated = await tryGenerateCoverBytes(ultraSafePrompt);
+      if (retryGenerated) {
+        const retryCheck = await verifyGeneratedCoverSafe(retryGenerated.mimeType, retryGenerated.data);
+        if (retryCheck.safe) {
+          generated = retryGenerated;
+          check = retryCheck;
+        }
+      }
+    }
+    if (!check.safe) {
+      return res.status(400).json({
+        error: `\u26D4 \u062A\u0645 \u0631\u0641\u0636 \u0627\u0644\u063A\u0644\u0627\u0641 \u0627\u0644\u0645\u0648\u0644\u062F \u0644\u0623\u0646\u0647 \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0639\u0646\u0627\u0635\u0631 \u0645\u062E\u0627\u0644\u0641\u0629 (${check.reason || "\u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D \u0623\u0648 \u0631\u0645\u0648\u0632 \u063A\u064A\u0631 \u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627"}). \u064A\u0631\u062C\u0649 \u062A\u0639\u062F\u064A\u0644 \u0627\u0644\u0648\u0635\u0641 \u0644\u064A\u0643\u0648\u0646 \u0645\u0634\u0647\u062F\u0627\u064B \u0637\u0628\u064A\u0639\u064A\u0627\u064B \u0623\u0648 \u0645\u0639\u0645\u0627\u0631\u064A\u0627\u064B \u0641\u0642\u0637.`,
+        rejected: true
+      });
+    }
+    return res.json({
+      imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`,
+      promptUsed: safeImagePrompt
     });
+  } catch (err) {
+    req.log.error({ err }, "Generate cover failed");
+    const errMsg = err?.message || String(err || "Unknown error");
+    const formatted = formatGeminiError(errMsg);
+    if (errMsg.toLowerCase().includes("billing") || errMsg.toLowerCase().includes("not available in your country")) {
+      return res.status(400).json({
+        error: `\u26A0\uFE0F \u0646\u0645\u0648\u0630\u062C \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0635\u0648\u0631 \u063A\u064A\u0631 \u0645\u0641\u0639\u0651\u0644 \u0644\u0647\u0630\u0627 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0623\u0648 \u0627\u0644\u0645\u0646\u0637\u0642\u0629 \u0641\u064A Google AI Studio (${errMsg}).`
+      });
+    }
+    return res.status(formatted.status).json({ error: formatted.error });
   }
-  if (errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("quota") || errMsg.includes("429")) {
-    return res.status(429).json({
-      error: "\u26A0\uFE0F \u062A\u0645 \u0627\u0633\u062A\u0647\u0644\u0627\u0643 \u0627\u0644\u062D\u0635\u0629 \u0627\u0644\u0645\u062C\u0627\u0646\u064A\u0629 \u0644\u0645\u0641\u062A\u0627\u062D Gemini \u0627\u0644\u062D\u0627\u0644\u064A. \u064A\u0631\u062C\u0649 \u0627\u0644\u0627\u0646\u062A\u0638\u0627\u0631 \u0642\u0644\u064A\u0644\u0627\u064B \u0623\u0648 \u0627\u0644\u062A\u0648\u062C\u0647 \u0625\u0644\u0649 \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB \u0648\u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D \u062C\u062F\u064A\u062F."
-    });
-  }
-  return res.status(500).json({
-    error: `\u26A0\uFE0F \u062A\u0639\u0630\u0631 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u0637\u0644\u0628 \u0639\u0628\u0631 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A (${errMsg}). \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0645\u0641\u062A\u0627\u062D\u0643 \u0641\u064A \u0635\u0641\u062D\u0629 \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB.`
-  });
 });
 router2.post("/gemini/sanitize", async (req, res) => {
   try {
@@ -1006,8 +1287,8 @@ router2.post("/gemini/sanitize", async (req, res) => {
       return res.json({ sanitizedText: text2, modified: false });
     }
     const directSanitized = sanitizeIslamicContent(text2);
-    const serverKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || "").trim();
-    const apiKey = customApiKey || serverKey;
+    const { keys } = resolveApiKeys(req, customApiKey);
+    const apiKey = keys[0] || "";
     if (apiKey && apiKey.length > 10) {
       try {
         const ai = new import_genai.GoogleGenAI({ apiKey });
@@ -1875,28 +2156,7 @@ var sanitizeUser = (user) => {
     role: isAdminEmail(user.email) ? "admin" : "user"
   };
 };
-function queueUserImagesForReviewInBackground(user, extraApiKey) {
-  if (!user) return;
-  if (user.photoURL && !isImageAlreadyVerifiedClean(user.photoURL)) {
-    void queueImageForAdminApproval({
-      userUid: user.uid,
-      displayName: user.displayName,
-      username: user.username,
-      imageUrl: user.photoURL,
-      imageType: "avatar",
-      extraApiKey
-    });
-  }
-  if (user.bannerURL && !isImageAlreadyVerifiedClean(user.bannerURL)) {
-    void queueImageForAdminApproval({
-      userUid: user.uid,
-      displayName: user.displayName,
-      username: user.username,
-      imageUrl: user.bannerURL,
-      imageType: "banner",
-      extraApiKey
-    });
-  }
+function queueUserImagesForReviewInBackground(_user, _extraApiKey) {
 }
 router4.get("/users", async (req, res) => {
   try {
@@ -1966,7 +2226,6 @@ router4.post("/users", async (req, res) => {
       if (data.displayName && (!existingByUid[0].displayName || existingByUid[0].displayName === "\u0643\u0627\u062A\u0628 \u0645\u062C\u0647\u0648\u0644")) {
         safeUpdate.displayName = data.displayName;
       }
-      if (data.photoURL && !existingByUid[0].photoURL) safeUpdate.photoURL = data.photoURL;
       const updated = await db.update(usersTable).set(safeUpdate).where((0, import_drizzle_orm2.eq)(usersTable.uid, data.uid)).returning();
       queueUserImagesForReviewInBackground(updated[0], extraApiKey);
       return res.json(sanitizeUser(updated[0]));
@@ -1995,7 +2254,6 @@ router4.post("/users", async (req, res) => {
           updatedAt: /* @__PURE__ */ new Date()
         };
         if (data.displayName) safeUpdate.displayName = data.displayName;
-        if (data.photoURL && !existingByEmail[0].photoURL) safeUpdate.photoURL = data.photoURL;
         const updated = await db.update(usersTable).set(safeUpdate).where((0, import_drizzle_orm2.eq)(usersTable.uid, oldUid)).returning();
         queueUserImagesForReviewInBackground(updated[0], extraApiKey);
         return res.json(sanitizeUser(updated[0]));
@@ -2010,6 +2268,7 @@ router4.post("/users", async (req, res) => {
       targetUsername = `${targetUsername}_${Math.floor(1e3 + Math.random() * 9e3)}`;
     }
     data.username = targetUsername;
+    data.photoURL = "";
     const inserted = await db.insert(usersTable).values({
       ...data,
       role: isAdminEmail(data.email) ? "admin" : "user",

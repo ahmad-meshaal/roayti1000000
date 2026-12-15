@@ -37,28 +37,8 @@ const sanitizeUser = (user: any) => {
   };
 };
 
-function queueUserImagesForReviewInBackground(user: any, extraApiKey?: string) {
-  if (!user) return;
-  if (user.photoURL && !isImageAlreadyVerifiedClean(user.photoURL)) {
-    void queueImageForAdminApproval({
-      userUid: user.uid,
-      displayName: user.displayName,
-      username: user.username,
-      imageUrl: user.photoURL,
-      imageType: 'avatar',
-      extraApiKey,
-    });
-  }
-  if (user.bannerURL && !isImageAlreadyVerifiedClean(user.bannerURL)) {
-    void queueImageForAdminApproval({
-      userUid: user.uid,
-      displayName: user.displayName,
-      username: user.username,
-      imageUrl: user.bannerURL,
-      imageType: 'banner',
-      extraApiKey,
-    });
-  }
+function queueUserImagesForReviewInBackground(_user: any, _extraApiKey?: string) {
+  // Profile avatars and banners are strictly typographic (name & custom text); no image moderation needed.
 }
 
 router.get('/users', async (req, res) => {
@@ -146,7 +126,6 @@ router.post('/users', async (req, res) => {
       if (data.displayName && (!existingByUid[0].displayName || existingByUid[0].displayName === 'كاتب مجهول')) {
         safeUpdate.displayName = data.displayName;
       }
-      if (data.photoURL && !existingByUid[0].photoURL) safeUpdate.photoURL = data.photoURL;
 
       const updated = await db
         .update(usersTable)
@@ -189,7 +168,6 @@ router.post('/users', async (req, res) => {
           updatedAt: new Date(),
         };
         if (data.displayName) safeUpdate.displayName = data.displayName;
-        if (data.photoURL && !existingByEmail[0].photoURL) safeUpdate.photoURL = data.photoURL;
 
         const updated = await db
           .update(usersTable)
@@ -217,6 +195,7 @@ router.post('/users', async (req, res) => {
       targetUsername = `${targetUsername}_${Math.floor(1000 + Math.random() * 9000)}`;
     }
     data.username = targetUsername;
+    data.photoURL = '';
 
     const inserted = await db.insert(usersTable).values({
       ...data,
