@@ -16,7 +16,7 @@ import mammoth from 'mammoth';
 import { encryptData, decryptData } from './lib/encryption';
 import { Novel, Chapter, Character, UserProfile, Follow, Comment, LibraryItem, ReadingProgress, ExternalLink } from './types';
 import { generateText, suggestCharacter, verifyGeminiApiKey, getCustomGeminiApiKey } from './services/gemini';
-import { TypographicAvatar, TypographicBanner, getSafeBannerText, PROFILE_FONT_OPTIONS } from './components/TypographicProfile';
+import { TypographicAvatar, TypographicBanner, getSafeBannerText, getSafeAvatarText, PROFILE_FONT_OPTIONS } from './components/TypographicProfile';
 import { AiCoverDesigner, AiCoverModal } from './components/AiCoverDesigner';
 import { sanitizeIslamicContent } from './lib/sanitizer';
 import AdSense from './components/AdSense';
@@ -932,6 +932,7 @@ const ProfileView = ({
           <div className="relative">
             <div className="h-24 w-24 sm:h-32 sm:w-32 overflow-hidden border border-black/10 bg-white shadow-xs">
               <TypographicAvatar
+                text={profile.photoURL}
                 name={profile.displayName}
                 fontFamily={profile.fontFamily}
                 size="xl"
@@ -1088,7 +1089,7 @@ const ProfileView = ({
                     className="flex w-full items-center gap-3 hover:bg-black/5 p-2 rounded transition-colors text-right"
                   >
                     <div className="h-10 w-10 shrink-0 overflow-hidden bg-white border border-black/10">
-                      <TypographicAvatar name={u.displayName} fontFamily={u.fontFamily} size="sm" />
+                      <TypographicAvatar text={u.photoURL} name={u.displayName} fontFamily={u.fontFamily} size="sm" />
                     </div>
                     <div className="flex-grow">
                       <div className="font-bold text-sm">{u.displayName}</div>
@@ -1523,7 +1524,7 @@ const FollowingView = ({
             className={`monochrome-card flex items-center gap-4 transition-all ${profile.uid === currentUser?.uid ? 'opacity-50 cursor-not-allowed' : 'hover:border-black'}`}
           >
             <div className="h-12 w-12 shrink-0 overflow-hidden bg-white border border-black/10">
-              <TypographicAvatar name={profile.displayName} fontFamily={profile.fontFamily} size="md" />
+              <TypographicAvatar text={profile.photoURL} name={profile.displayName} fontFamily={profile.fontFamily} size="md" />
             </div>
             <div className="text-right">
               <div className="font-bold">{profile.displayName}</div>
@@ -1608,6 +1609,7 @@ const CommentsSection = ({ novelId, chapterId, currentUser, currentUserId, isAdm
     setSubmitting(true);
     try {
       const displayName = currentUser?.displayName || currentUser?.fullName || guestName.trim() || 'قارئ زائر';
+      const customAvatarText = getSafeAvatarText(currentUser?.photoURL, '');
       const uid = currentUserId || `guest_${Date.now()}`;
 
       const created = await api.createComment(novelId, chapterId, {
@@ -1615,7 +1617,7 @@ const CommentsSection = ({ novelId, chapterId, currentUser, currentUserId, isAdm
         chapterId,
         authorUid: uid,
         authorName: displayName,
-        authorPhoto: '',
+        authorPhoto: customAvatarText,
         text: newComment.trim(),
       });
       setComments(prev => [...prev, created]);
@@ -1708,7 +1710,7 @@ const CommentsSection = ({ novelId, chapterId, currentUser, currentUserId, isAdm
           return (
             <div key={comment.id} className="group flex gap-4 rounded-xl border border-black/5 bg-white p-4 transition-all hover:border-black/15 hover:shadow-xs">
               <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-black/10 shadow-xs">
-                <TypographicAvatar name={comment.authorName} size="sm" />
+                <TypographicAvatar text={comment.authorPhoto} name={comment.authorName} size="sm" />
               </div>
               <div className="flex-grow text-right">
                 <div className="mb-1.5 flex items-center justify-between">
@@ -3072,7 +3074,7 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
               onRemoveFromLibrary={() => removeFromLibrary(selectedNovel.id)}
               isInLibrary={library.some(l => l.novelId === selectedNovel.id) || guestLibrary.includes(selectedNovel.id)}
               lastReadChapterId={readingProgress.find(p => p.novelId === selectedNovel.id)?.lastChapterId}
-              currentUser={user}
+              currentUser={userProfile || user}
               currentUserId={effectiveUserId}
               isAdmin={isAdmin}
               onDeleteComment={deleteComment}
@@ -3084,7 +3086,7 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
           {view === 'profile' && selectedProfileUid && (
             <ProfileView 
               uid={selectedProfileUid}
-              currentUser={user}
+              currentUser={userProfile || user}
               currentUserId={effectiveUserId}
               effectiveEmail={effectiveEmail}
               onBack={() => setView('explore')}
@@ -3114,7 +3116,7 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
                 setView('profile');
               }}
               onBack={() => setView('dashboard')}
-              currentUser={user}
+              currentUser={userProfile || user}
             />
           )}
 
@@ -3173,7 +3175,7 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
                 try {
                   const updateData = {
                     ...data,
-                    photoURL: '',
+                    photoURL: getSafeAvatarText(data.photoURL, ''),
                     bannerURL: getSafeBannerText(data.bannerURL),
                   };
 
@@ -5621,6 +5623,7 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
     available?: boolean;
     message?: string;
   }>({ checking: false });
+  const [avatarText, setAvatarText] = useState(() => getSafeAvatarText(profile?.photoURL, ''));
   const [bannerText, setBannerText] = useState(() => getSafeBannerText((profile as any)?.bannerURL));
   const [bio, setBio] = useState(profile?.bio || '');
   const [teraboxLink, setTeraboxLink] = useState(profile?.teraboxLink || '');
@@ -5687,8 +5690,9 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
   }, [isAdmin]);
 
   useEffect(() => {
+    setAvatarText(getSafeAvatarText(profile?.photoURL, ''));
     setBannerText(getSafeBannerText((profile as any)?.bannerURL));
-  }, [(profile as any)?.bannerURL]);
+  }, [profile?.photoURL, (profile as any)?.bannerURL]);
 
   useEffect(() => {
     const trimmed = (username || '').trim().toLowerCase();
@@ -5758,19 +5762,21 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
         }
         window.dispatchEvent(new Event('roayti-ai-key-updated'));
       }
+      const cleanAvatar = avatarText.trim();
       const cleanBanner = bannerText.trim();
       const savedUser = await onUpdateProfile({ 
         uid: profile.uid,
         email: profile.email,
         displayName, 
         username: cleanUsername,
-        photoURL: '',
+        photoURL: cleanAvatar,
         bannerURL: cleanBanner,
         bio,
         teraboxLink,
         links: links.filter(l => l.title.trim() && l.url.trim()),
         fontFamily
       });
+      if (savedUser?.photoURL !== undefined) setAvatarText(getSafeAvatarText(savedUser.photoURL, ''));
       if (savedUser?.bannerURL !== undefined) setBannerText(getSafeBannerText(savedUser.bannerURL));
       if (!savedUser?.moderationNotice) {
         setSuccess(true);
@@ -5925,20 +5931,39 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
             </div>
           </div>
 
-          {/* Typographic Avatar Preview */}
-          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
+          {/* Typographic Avatar Text + Preview */}
+          <div className="flex flex-col sm:flex-row items-start gap-6">
             <div className="relative h-24 w-24 shrink-0 overflow-hidden border-2 border-black/10 bg-white shadow-xs">
               <TypographicAvatar
+                text={avatarText}
                 name={displayName || profile.displayName}
                 fontFamily={fontFamily}
                 size="xl"
               />
+              {avatarText && (
+                <button
+                  type="button"
+                  onClick={() => setAvatarText('')}
+                  title="مسح نص صورة الملف الشخصي"
+                  className="absolute top-1 left-1 z-20 bg-white/90 rounded-full p-0.5 hover:bg-white text-black border border-black/10 cursor-pointer"
+                >
+                  <X size={10} />
+                </button>
+              )}
             </div>
 
-            <div className="flex-grow w-full space-y-1.5">
-              <label className="block text-xs font-bold uppercase tracking-widest opacity-50">صورة الملف الشخصي (الاسم بالخط المختار)</label>
-              <p className="text-xs text-black/60 leading-relaxed">
-                صورة ملفك الشخصي تعرض اسمك المعروض بالخط الذي تختاره أدناه وتظهر لجميع القراء والكتاب.
+            <div className="flex-grow w-full space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-widest opacity-50">نص صورة الملف الشخصي</label>
+              <input
+                type="text"
+                maxLength={60}
+                value={avatarText}
+                onChange={(e) => setAvatarText(e.target.value)}
+                placeholder={`اكتب النص الذي يظهر داخل صورتك الشخصية (أو اتركه فارغاً لعرض: ${displayName || profile.displayName})`}
+                className="monochrome-input text-sm"
+              />
+              <p className="text-[10px] opacity-40 leading-relaxed">
+                مثل البانر تماماً: اكتب أي كلمة أو جملة أو اسم ليظهر داخل صورة ملفك الشخصي بالخط الذي تختاره أدناه.
               </p>
             </div>
           </div>
@@ -6269,7 +6294,7 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
                   <div className="flex items-center justify-between p-2.5 bg-emerald-50 rounded-lg border border-emerald-200 mt-2">
                     <div className="flex items-center gap-2.5">
                       <div className="w-8 h-8 rounded-lg overflow-hidden bg-white border border-gray-200 shrink-0">
-                        <TypographicAvatar name={adminTargetUser.displayName} fontFamily={adminTargetUser.fontFamily} size="xs" />
+                        <TypographicAvatar text={adminTargetUser.photoURL} name={adminTargetUser.displayName} fontFamily={adminTargetUser.fontFamily} size="xs" />
                       </div>
                       <div>
                         <p className="text-xs font-bold text-emerald-950">{adminTargetUser.displayName}</p>
@@ -6296,7 +6321,7 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
                       >
                         <div className="flex items-center gap-2">
                           <div className="w-6 h-6 rounded-md overflow-hidden bg-gray-100 shrink-0">
-                            <TypographicAvatar name={u.displayName} fontFamily={u.fontFamily} size="xs" />
+                            <TypographicAvatar text={u.photoURL} name={u.displayName} fontFamily={u.fontFamily} size="xs" />
                           </div>
                           <span className="font-bold text-gray-900">{u.displayName}</span>
                           <span className="text-[10px] text-gray-400 font-mono">(@{u.username || 'user'})</span>
@@ -6546,7 +6571,7 @@ const SearchView = ({ query, results, loading, onOpenNovel, onOpenProfile }: {
                     className="monochrome-card flex items-center gap-4 transition-all hover:border-black"
                   >
                     <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-black/10 bg-white">
-                      <TypographicAvatar name={user.displayName} fontFamily={user.fontFamily} size="md" />
+                      <TypographicAvatar text={user.photoURL} name={user.displayName} fontFamily={user.fontFamily} size="md" />
                     </div>
                     <div className="text-right">
                       <div className="font-bold">{user.displayName}</div>

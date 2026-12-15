@@ -187,7 +187,7 @@ export const generatePlot = async (
     - Moral Tone: ${moralTone}`;
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -204,7 +204,7 @@ export const suggestCharacter = async (novelContext: string, characterRole: stri
     Provide the response in ${isEnglish ? 'English' : 'Arabic'}.`;
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -245,7 +245,7 @@ export const generateChapterContent = async (
     - Moral Tone: ${moralTone}`;
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -262,7 +262,7 @@ export const generateShortSummary = async (title: string, genre: string, fullSum
     Provide the response in ${isEnglish ? 'English' : 'Arabic (فصحى جذابة)'}.`;
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -278,7 +278,7 @@ export const generateChapterDescription = async (novelTitle: string, novelSummar
     Provide the response in ${isEnglish ? 'English' : 'Arabic (فصحى بليغة)'}.`;
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -295,7 +295,7 @@ export const suggestChapterTitle = async (novelTitle: string, novelSummary: stri
     The title should be in ${isEnglish ? 'English' : 'Arabic'}.`;
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -329,7 +329,7 @@ export const chatAboutNovel = async (
     Provide responses in ${isEnglish ? 'English' : 'Arabic'}.`;
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -361,7 +361,7 @@ export const editChapterContent = async (
     The content should be in ${isEnglish ? 'English' : 'Arabic'}.`;
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [{ role: 'user', parts: [{ text: fullPrompt }] }]
   }, 'gemini');
 
@@ -395,7 +395,7 @@ export const continueChapterContent = async (
     Output ONLY the continuation text. No title, no introduction, no explanation.`;
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -404,7 +404,7 @@ export const continueChapterContent = async (
 
 export const generateText = async (prompt: string, config?: any) => {
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     config
   }, 'gemini');
@@ -414,7 +414,7 @@ export const generateText = async (prompt: string, config?: any) => {
 
 export const generateStoryContent = async (promptText: string, config: any = { temperature: 0.7, maxOutputTokens: 8192 }) => {
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.8-flash",
     contents: [
       {
         role: "user",
@@ -439,7 +439,7 @@ export const moderateContent = async (content: string): Promise<{ isSafe: boolea
     Respond with JSON only: {"isSafe": true/false, "reason": "optional reason if not safe"}`;
 
     const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model: "gemini-3.8-flash",
       contents: [{ role: 'user', parts: [{ text: prompt }] }]
     }, 'gemini');
 

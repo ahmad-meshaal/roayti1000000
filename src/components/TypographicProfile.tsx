@@ -12,6 +12,14 @@ export const PROFILE_FONT_OPTIONS = [
   { value: 'var(--font-sans)', label: 'Inter (عصري إنجليزي)' },
 ];
 
+function isLegacyImageValue(val: string): boolean {
+  return (
+    /^https?:\/\//i.test(val) ||
+    /^data:image\//i.test(val) ||
+    /^\/api\//i.test(val)
+  );
+}
+
 /**
  * Normalizes a stored banner field so legacy uploaded image URLs or data URIs
  * are never rendered as literal URL text in typographic banners.
@@ -19,33 +27,45 @@ export const PROFILE_FONT_OPTIONS = [
 export function getSafeBannerText(bannerValue?: string | null): string {
   if (!bannerValue || typeof bannerValue !== 'string') return '';
   const trimmed = bannerValue.trim();
-  if (!trimmed) return '';
-  if (
-    /^https?:\/\//i.test(trimmed) ||
-    /^data:image\//i.test(trimmed) ||
-    /^\/api\//i.test(trimmed)
-  ) {
-    return '';
-  }
+  if (!trimmed || isLegacyImageValue(trimmed)) return '';
   return trimmed;
+}
+
+/**
+ * Normalizes a stored avatar text field (photoURL column) so legacy image URLs
+ * are ignored cleanly and fallbackName is shown if no custom text was written.
+ */
+export function getSafeAvatarText(
+  avatarValue?: string | null,
+  fallbackName?: string | null
+): string {
+  if (avatarValue && typeof avatarValue === 'string') {
+    const trimmed = avatarValue.trim();
+    if (trimmed && !isLegacyImageValue(trimmed)) {
+      return trimmed;
+    }
+  }
+  return (fallbackName || '').trim();
 }
 
 type AvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
 export const TypographicAvatar: React.FC<{
+  text?: string | null;
   name?: string | null;
   fontFamily?: string | null;
   size?: AvatarSize;
   className?: string;
-}> = ({ name, fontFamily, size = 'md', className = '' }) => {
-  const cleanName = (name || 'كاتب').trim() || 'كاتب';
-  const len = cleanName.length;
+}> = ({ text, name, fontFamily, size = 'md', className = '' }) => {
+  const displayText = getSafeAvatarText(text, name) || 'كاتب';
+  const len = displayText.length;
 
   const sizeTextClass = (() => {
     if (size === 'xl') {
       if (len <= 6) return 'text-xl sm:text-2xl leading-tight';
       if (len <= 14) return 'text-sm sm:text-base leading-snug';
-      return 'text-xs sm:text-sm leading-snug';
+      if (len <= 28) return 'text-xs sm:text-sm leading-snug';
+      return 'text-[10px] sm:text-xs leading-snug';
     }
     if (size === 'lg') {
       if (len <= 6) return 'text-base sm:text-lg leading-tight';
@@ -61,7 +81,6 @@ export const TypographicAvatar: React.FC<{
       if (len <= 6) return 'text-[10px] leading-tight';
       return 'text-[8px] leading-tight';
     }
-    // xs
     return len <= 6 ? 'text-[9px] leading-none' : 'text-[7px] leading-none';
   })();
 
@@ -72,10 +91,10 @@ export const TypographicAvatar: React.FC<{
     <div
       className={`flex h-full w-full items-center justify-center bg-gradient-to-br from-white via-stone-50 to-stone-100 text-[#1A1A1A] text-center select-none overflow-hidden ${paddingClass} ${className}`}
       style={{ fontFamily: fontFamily || 'var(--font-amiri)' }}
-      title={cleanName}
+      title={displayText}
     >
       <span className={`font-bold break-words line-clamp-3 w-full ${sizeTextClass}`}>
-        {cleanName}
+        {displayText}
       </span>
     </div>
   );

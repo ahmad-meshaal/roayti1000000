@@ -391,7 +391,7 @@ export const SitemapView: React.FC<SitemapViewProps> = ({
                 >
                   <div className="flex items-center gap-3">
                     <div className="w-12 h-12 rounded-xl overflow-hidden border border-black/10 shrink-0">
-                      <TypographicAvatar name={usr.displayName || 'كاتب'} fontFamily={usr.fontFamily} size="sm" />
+                      <TypographicAvatar text={usr.photoUrl} name={usr.displayName || 'كاتب'} fontFamily={usr.fontFamily} size="sm" />
                     </div>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <h3 className="font-bold text-sm text-neutral-900 truncate group-hover:text-purple-600 transition-colors">

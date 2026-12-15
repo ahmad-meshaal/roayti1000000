@@ -303,6 +303,14 @@ router.put('/users/:uid', async (req, res) => {
       data.username = cleanUsername;
     }
 
+    // Keep custom typographic text for avatar/banner; strip legacy image URLs/data URIs if passed
+    if (typeof data.photoURL === 'string' && /^(https?:\/\/|data:image\/|\/api\/)/i.test(data.photoURL.trim())) {
+      data.photoURL = '';
+    }
+    if (typeof data.bannerURL === 'string' && /^(https?:\/\/|data:image\/|\/api\/)/i.test(data.bannerURL.trim())) {
+      data.bannerURL = '';
+    }
+
     // Save changes directly without blocking — any flagged image is sent to the Admin approval queue ONLY!
     const rows = await db.update(usersTable)
       .set({ ...data, updatedAt: new Date() })

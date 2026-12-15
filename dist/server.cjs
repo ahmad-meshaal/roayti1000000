@@ -778,8 +778,8 @@ router.get("/healthz", (_req, res) => {
 var health_default = router;
 
 // api-server/src/routes/gemini.ts
+var import_crypto = __toESM(require("crypto"), 1);
 var import_express2 = require("express");
-var import_genai = require("@google/genai");
 
 // api-server/src/lib/sanitizer.ts
 function containsShirkOrProhibited(text2) {
@@ -916,8 +916,14 @@ function sanitizeIslamicContent(text2) {
 
 // api-server/src/routes/gemini.ts
 var router2 = (0, import_express2.Router)();
+var GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
+var modelDiscoveryCache = /* @__PURE__ */ new Map();
+var DISCOVERY_TTL_MS = 10 * 60 * 1e3;
 function cleanKey(k) {
   return (k || "").trim().replace(/^["']|["']$/g, "").replace(/[\r\n\t]/g, "");
+}
+function keyCacheId(apiKey) {
+  return import_crypto.default.createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
 }
 function resolveApiKeys(req, bodyUserKey, configUserKey) {
   const headerKey = cleanKey(req.headers?.["x-gemini-api-key"]);
@@ -945,6 +951,184 @@ function formatGeminiError(errMsg) {
     error: `\u26A0\uFE0F \u062A\u0639\u0630\u0631 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u0637\u0644\u0628 \u0639\u0628\u0631 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A (${errMsg}). \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0645\u0641\u062A\u0627\u062D\u0643 \u0641\u064A \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB.`
   };
 }
+function stripModelPrefix(name) {
+  return name.replace(/^models\//, "").trim();
+}
+function rankTextModel(id) {
+  const m = id.toLowerCase();
+  if (m === "gemini-3.8-flash") return 0;
+  if (m.startsWith("gemini-3") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 10;
+  if (m === "gemini-2.5-flash") return 20;
+  if (m === "gemini-2.5-flash-lite") return 25;
+  if (m.startsWith("gemini-3") && m.includes("pro")) return 30;
+  if (m.startsWith("gemini-2.5") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 35;
+  if (m.startsWith("gemini-2.5") && m.includes("pro")) return 40;
+  if (m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio") && !m.includes("live")) return 50;
+  if (m.includes("pro") && !m.includes("image") && !m.includes("vision")) return 60;
+  return 100;
+}
+function rankImageModel(id) {
+  const m = id.toLowerCase();
+  if (m.startsWith("gemini-3") && m.includes("flash") && m.includes("image")) return 5;
+  if (m.startsWith("gemini-3") && m.includes("image")) return 10;
+  if (m === "gemini-2.5-flash-image") return 15;
+  if (m.includes("image")) return 25;
+  if (m.startsWith("imagen-4")) return 35;
+  if (m.startsWith("imagen-3")) return 40;
+  return 60;
+}
+async function discoverModelsForKey(apiKey) {
+  const cid = keyCacheId(apiKey);
+  const cached = modelDiscoveryCache.get(cid);
+  if (cached && Date.now() - cached.fetchedAt < DISCOVERY_TTL_MS) {
+    return cached;
+  }
+  const fallback = {
+    fetchedAt: Date.now(),
+    textModels: ["gemini-3.8-flash", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-pro-preview"],
+    imageContentModels: ["gemini-3.8-flash-image", "gemini-3.1-flash-image-preview", "gemini-3-pro-image-preview", "gemini-2.5-flash-image"],
+    imagenModels: ["imagen-4.0-generate-001", "imagen-3.0-generate-002"]
+  };
+  try {
+    const resp = await fetch(`${GEMINI_BASE}/models?key=${encodeURIComponent(apiKey)}&pageSize=100`);
+    if (!resp.ok) {
+      return fallback;
+    }
+    const data = await resp.json();
+    const models = Array.isArray(data?.models) ? data.models : [];
+    const textList = [];
+    const imgContentList = [];
+    const imagenList = [];
+    for (const item of models) {
+      const id = stripModelPrefix(String(item?.name || ""));
+      if (!id) continue;
+      const methods = Array.isArray(item?.supportedGenerationMethods) ? item.supportedGenerationMethods : [];
+      const lower = id.toLowerCase();
+      if (lower.startsWith("imagen") && (methods.includes("predict") || methods.includes("generateImages"))) {
+        imagenList.push(id);
+        continue;
+      }
+      if (methods.includes("generateContent")) {
+        if (lower.includes("image") || lower.includes("nano-banana")) {
+          imgContentList.push(id);
+        } else if (lower.includes("gemini") && !lower.includes("embedding") && !lower.includes("tts") && !lower.includes("native-audio") && !lower.includes("live") && !lower.includes("robotics") && !lower.includes("computer-use")) {
+          textList.push(id);
+        }
+      }
+    }
+    textList.sort((a, b) => rankTextModel(a) - rankTextModel(b));
+    imgContentList.sort((a, b) => rankImageModel(a) - rankImageModel(b));
+    imagenList.sort((a, b) => rankImageModel(a) - rankImageModel(b));
+    const result = {
+      fetchedAt: Date.now(),
+      textModels: textList.length > 0 ? textList : fallback.textModels,
+      imageContentModels: imgContentList.length > 0 ? imgContentList : fallback.imageContentModels,
+      imagenModels: imagenList.length > 0 ? imagenList : fallback.imagenModels
+    };
+    modelDiscoveryCache.set(cid, result);
+    return result;
+  } catch {
+    return fallback;
+  }
+}
+async function callGeminiGenerateContentREST(apiKey, modelId, contents, generationConfig, safetySettings) {
+  const cleanId = stripModelPrefix(modelId);
+  const url = `${GEMINI_BASE}/models/${encodeURIComponent(cleanId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const payload = { contents };
+  if (generationConfig && Object.keys(generationConfig).length > 0) {
+    payload.generationConfig = generationConfig;
+  }
+  if (safetySettings && safetySettings.length > 0) {
+    payload.safetySettings = safetySettings;
+  }
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const rawText = await resp.text();
+  let json;
+  try {
+    json = JSON.parse(rawText);
+  } catch {
+    throw new Error(`HTTP ${resp.status}: ${rawText.slice(0, 200)}`);
+  }
+  if (!resp.ok || json?.error) {
+    const errDetail = json?.error?.message || JSON.stringify(json?.error || rawText);
+    const err = new Error(`got status: ${resp.status} ${resp.statusText}. ${JSON.stringify({ error: json?.error || { message: errDetail } })}`);
+    err.statusCode = resp.status;
+    err.rawMessage = errDetail;
+    throw err;
+  }
+  const candidates = Array.isArray(json?.candidates) ? json.candidates : [];
+  const parts = Array.isArray(candidates[0]?.content?.parts) ? candidates[0].content.parts : [];
+  const text2 = parts.filter((p) => typeof p?.text === "string" && !p?.thought).map((p) => p.text).join("");
+  return { text: text2, candidates, parts };
+}
+async function callImagenPredictREST(apiKey, modelId, prompt, aspectRatio = "3:4") {
+  const cleanId = stripModelPrefix(modelId);
+  const url = `${GEMINI_BASE}/models/${encodeURIComponent(cleanId)}:predict?key=${encodeURIComponent(apiKey)}`;
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      instances: [{ prompt }],
+      parameters: { sampleCount: 1, aspectRatio }
+    })
+  });
+  const rawText = await resp.text();
+  let json;
+  try {
+    json = JSON.parse(rawText);
+  } catch {
+    throw new Error(`HTTP ${resp.status}: ${rawText.slice(0, 200)}`);
+  }
+  if (!resp.ok || json?.error) {
+    throw new Error(json?.error?.message || `Imagen HTTP ${resp.status}`);
+  }
+  const pred = Array.isArray(json?.predictions) ? json.predictions[0] : null;
+  if (pred?.bytesBase64Encoded) {
+    return {
+      mimeType: pred.mimeType || "image/png",
+      data: pred.bytesBase64Encoded
+    };
+  }
+  return null;
+}
+async function runTextWithModelDiscovery(apiKey, contents, opts) {
+  const discovered = await discoverModelsForKey(apiKey);
+  const ordered = [
+    ...opts?.preferredModel && discovered.textModels.includes(stripModelPrefix(opts.preferredModel)) ? [stripModelPrefix(opts.preferredModel)] : [],
+    ...discovered.textModels,
+    ...opts?.preferredModel ? [stripModelPrefix(opts.preferredModel)] : []
+  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+  let firstAuthOrQuotaErr = null;
+  let lastErr = null;
+  for (const currentModel of ordered.slice(0, 6)) {
+    try {
+      const res = await callGeminiGenerateContentREST(
+        apiKey,
+        currentModel,
+        contents,
+        opts?.generationConfig,
+        opts?.safetySettings
+      );
+      if (res.text && res.text.trim()) {
+        return { text: res.text, candidates: res.candidates, modelUsed: currentModel };
+      }
+    } catch (err) {
+      lastErr = err;
+      const msg = (err?.message || "").toLowerCase();
+      if (msg.includes("api_key_invalid") || msg.includes("api key not valid")) {
+        throw err;
+      }
+      if (!firstAuthOrQuotaErr && (err?.statusCode === 429 || msg.includes("quota"))) {
+        firstAuthOrQuotaErr = err;
+      }
+    }
+  }
+  throw firstAuthOrQuotaErr || lastErr || new Error("No working Gemini text model found for this API key");
+}
 function containsDisallowedVisualRequest(text2) {
   if (!text2 || typeof text2 !== "string") return null;
   const lower = text2.toLowerCase();
@@ -969,31 +1153,24 @@ router2.post("/gemini/verify-key", async (req, res) => {
       return;
     }
     const activeKey = keys[0];
-    const candidateModels = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
-    let lastError = null;
-    for (const m of candidateModels) {
-      try {
-        const ai = new import_genai.GoogleGenAI({ apiKey: activeKey });
-        const result = await ai.models.generateContent({
-          model: m,
-          contents: [{ role: "user", parts: [{ text: "Reply with OK" }] }],
-          config: { maxOutputTokens: 10, temperature: 0 }
-        });
-        if (result && result.text) {
-          return res.json({ valid: true, modelUsed: m, message: "\u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0628\u0646\u062C\u0627\u062D \u2713" });
-        }
-      } catch (err) {
-        lastError = err;
-      }
-    }
-    const formatted = formatGeminiError(lastError?.message || "Invalid key");
-    return res.status(formatted.status).json({ valid: false, error: formatted.error });
+    modelDiscoveryCache.delete(keyCacheId(activeKey));
+    const result = await runTextWithModelDiscovery(
+      activeKey,
+      [{ role: "user", parts: [{ text: "Reply with OK" }] }],
+      { generationConfig: { maxOutputTokens: 16, temperature: 0 } }
+    );
+    return res.json({
+      valid: true,
+      modelUsed: result.modelUsed,
+      message: `\u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0628\u0646\u062C\u0627\u062D (${result.modelUsed}) \u2713`
+    });
   } catch (err) {
-    res.status(500).json({ valid: false, error: err?.message || "Verification failed" });
+    const formatted = formatGeminiError(err?.message || "Invalid key");
+    return res.status(formatted.status).json({ valid: false, error: formatted.error });
   }
 });
 router2.post("/gemini/generate", async (req, res) => {
-  const { model = "gemini-2.5-flash", contents, config, userApiKey: topLevelUserKey } = req.body;
+  const { model = "gemini-3.8-flash", contents, config, userApiKey: topLevelUserKey } = req.body;
   if (!contents) {
     res.status(400).json({ error: "\u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0637\u0644\u0628 (contents) \u0645\u0637\u0644\u0648\u0628" });
     return;
@@ -1032,41 +1209,35 @@ router2.post("/gemini/generate", async (req, res) => {
       text: p.text ? p.text + (c.role === "user" ? islamicInstruction : "") : p.text
     }))
   }));
-  const candidateModels = [model, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"].filter(
-    (m, i, arr) => m && arr.indexOf(m) === i
-  );
+  const generationConfig = {
+    temperature: cleanConfig?.temperature ?? 0.7,
+    maxOutputTokens: cleanConfig?.maxOutputTokens ?? 8192,
+    ...cleanConfig
+  };
+  delete generationConfig.safetySettings;
+  const safetySettings = [
+    { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
+    { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
+    { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
+    { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_ONLY_HIGH" }
+  ];
   let lastError = null;
   for (const activeKey of availableKeys) {
-    for (const currentModel of candidateModels) {
-      try {
-        const ai = new import_genai.GoogleGenAI({ apiKey: activeKey });
-        const response = await ai.models.generateContent({
-          model: currentModel,
-          contents: safeContents,
-          config: {
-            temperature: cleanConfig?.temperature ?? 0.7,
-            maxOutputTokens: cleanConfig?.maxOutputTokens ?? 8192,
-            safetySettings: [
-              { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-              { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-              { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-              { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_ONLY_HIGH" }
-            ],
-            ...cleanConfig
-          }
-        });
-        if (response && response.text && response.text.trim()) {
-          const sanitizedText = sanitizeIslamicContent(response.text);
-          return res.json({ text: sanitizedText, candidates: response.candidates, modelUsed: currentModel });
-        }
-      } catch (err) {
-        lastError = err;
-        const msg = (err?.message || "").toLowerCase();
-        req.log.warn({ currentModel, err: err?.message }, "Model generation failed, trying next candidate");
-        if (userProvided && (msg.includes("api_key_invalid") || msg.includes("api key not valid"))) {
-          const formatted2 = formatGeminiError(err?.message || "");
-          return res.status(formatted2.status).json({ error: formatted2.error });
-        }
+    try {
+      const result = await runTextWithModelDiscovery(activeKey, safeContents, {
+        preferredModel: model,
+        generationConfig,
+        safetySettings
+      });
+      const sanitizedText = sanitizeIslamicContent(result.text);
+      return res.json({ text: sanitizedText, candidates: result.candidates, modelUsed: result.modelUsed });
+    } catch (err) {
+      lastError = err;
+      const msg = (err?.message || "").toLowerCase();
+      req.log.warn({ err: err?.message }, "Gemini generation failed on key");
+      if (userProvided && (msg.includes("api_key_invalid") || msg.includes("api key not valid"))) {
+        const formatted2 = formatGeminiError(err?.message || "");
+        return res.status(formatted2.status).json({ error: formatted2.error });
       }
     }
   }
@@ -1102,7 +1273,7 @@ router2.post("/gemini/generate-cover", async (req, res) => {
       return res.status(400).json({ error: deterministicReject, rejected: true });
     }
     const activeKey = keys[0];
-    const ai = new import_genai.GoogleGenAI({ apiKey: activeKey });
+    const discovered = await discoverModelsForKey(activeKey);
     const reviewPrompt = `You are a strict Islamic art director and content safety reviewer for a book cover generator.
 Analyze this user cover description:
 Novel Title: "${cleanTitle}"
@@ -1127,11 +1298,11 @@ Respond with valid JSON ONLY:
 {"allowed": true, "imagePrompt": "..."}`;
     let safeImagePrompt = "";
     try {
-      const reviewResp = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: [{ role: "user", parts: [{ text: reviewPrompt }] }],
-        config: { temperature: 0.2, maxOutputTokens: 1024 }
-      });
+      const reviewResp = await runTextWithModelDiscovery(
+        activeKey,
+        [{ role: "user", parts: [{ text: reviewPrompt }] }],
+        { generationConfig: { temperature: 0.2, maxOutputTokens: 1024 } }
+      );
       const rawJson = (reviewResp.text || "").replace(/```json\n?|\n?```/g, "").trim();
       const parsed = JSON.parse(rawJson);
       if (parsed && parsed.allowed === false) {
@@ -1155,49 +1326,37 @@ Respond with valid JSON ONLY:
     }
     const strictSuffix = ` Mandatory visual constraints: absolutely zero humans, zero people, zero faces, zero silhouettes of living beings, zero animals, zero birds, zero creatures, zero statues of living beings, zero idols, zero crosses, zero occult symbols, zero religious disrespect. Only inanimate nature, architecture, atmospheric lighting, inanimate objects, and clear book cover title "${cleanTitle}".`;
     const tryGenerateCoverBytes = async (promptToUse) => {
-      const geminiImageModels = [
-        "gemini-2.5-flash-image",
-        "gemini-2.0-flash-exp-image-generation",
-        "gemini-2.0-flash-preview-image-generation"
-      ];
       let imgErr = null;
-      for (const imgModel of geminiImageModels) {
-        try {
-          const response = await ai.models.generateContent({
-            model: imgModel,
-            contents: [{ role: "user", parts: [{ text: promptToUse }] }],
-            config: {
-              responseModalities: ["IMAGE", "TEXT"],
-              imageConfig: { aspectRatio: "3:4" }
+      for (const imgModel of discovered.imageContentModels) {
+        for (const useImageConfig of [true, false]) {
+          try {
+            const genCfg = useImageConfig ? { responseModalities: ["IMAGE", "TEXT"], imageConfig: { aspectRatio: "3:4" } } : { responseModalities: ["IMAGE", "TEXT"] };
+            const res2 = await callGeminiGenerateContentREST(
+              activeKey,
+              imgModel,
+              [{ role: "user", parts: [{ text: promptToUse }] }],
+              genCfg
+            );
+            const imagePart = res2.parts.find((p) => p?.inlineData?.data);
+            if (imagePart?.inlineData?.data) {
+              return {
+                mimeType: imagePart.inlineData.mimeType || "image/png",
+                data: imagePart.inlineData.data
+              };
             }
-          });
-          const parts = response.candidates?.[0]?.content?.parts || [];
-          const imagePart = parts.find((p) => p?.inlineData?.data);
-          if (imagePart?.inlineData?.data) {
-            return {
-              mimeType: imagePart.inlineData.mimeType || "image/png",
-              data: imagePart.inlineData.data
-            };
+          } catch (err) {
+            imgErr = err;
+            req.log.warn({ imgModel, useImageConfig, err: err?.message }, "Gemini image generation attempt failed");
+            if (!String(err?.message || "").toLowerCase().includes("imageconfig")) {
+              break;
+            }
           }
-        } catch (err) {
-          imgErr = err;
-          req.log.warn({ imgModel, err: err?.message }, "Gemini image generation attempt failed");
         }
       }
-      const imagenModels = ["imagen-3.0-generate-002", "imagen-4.0-generate-001"];
-      for (const imagenModel of imagenModels) {
+      for (const imagenModel of discovered.imagenModels) {
         try {
-          if (typeof ai.models.generateImages === "function") {
-            const imgRes = await ai.models.generateImages({
-              model: imagenModel,
-              prompt: promptToUse,
-              config: { numberOfImages: 1, aspectRatio: "3:4" }
-            });
-            const bytes = imgRes?.generatedImages?.[0]?.image?.imageBytes;
-            if (bytes) {
-              return { mimeType: "image/png", data: bytes };
-            }
-          }
+          const img = await callImagenPredictREST(activeKey, imagenModel, promptToUse, "3:4");
+          if (img) return img;
         } catch (err) {
           imgErr = err;
           req.log.warn({ imagenModel, err: err?.message }, "Imagen generation attempt failed");
@@ -1208,9 +1367,9 @@ Respond with valid JSON ONLY:
     };
     const verifyGeneratedCoverSafe = async (mimeType, base64Data) => {
       try {
-        const auditResp = await ai.models.generateContent({
-          model: "gemini-2.5-flash",
-          contents: [
+        const auditResp = await runTextWithModelDiscovery(
+          activeKey,
+          [
             {
               role: "user",
               parts: [
@@ -1227,8 +1386,8 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
               ]
             }
           ],
-          config: { temperature: 0.1, maxOutputTokens: 256 }
-        });
+          { generationConfig: { temperature: 0.1, maxOutputTokens: 256 } }
+        );
         const cleanAudit = (auditResp.text || "").replace(/```json\n?|\n?```/g, "").trim();
         const parsedAudit = JSON.parse(cleanAudit);
         return {
@@ -1291,7 +1450,6 @@ router2.post("/gemini/sanitize", async (req, res) => {
     const apiKey = keys[0] || "";
     if (apiKey && apiKey.length > 10) {
       try {
-        const ai = new import_genai.GoogleGenAI({ apiKey });
         const prompt = `\u0623\u0646\u062A \u0646\u0627\u0642\u062F \u0648\u0645\u062D\u0631\u0631 \u0623\u062F\u0628\u064A \u0648\u0631\u0648\u0627\u0626\u064A \u0645\u062D\u062A\u0631\u0641 \u0631\u0641\u064A\u0639 \u0627\u0644\u0645\u0633\u062A\u0648\u0649. \u0647\u062F\u0641\u0643 \u062A\u0646\u0642\u064A\u0629 \u0627\u0644\u0646\u0635 \u0627\u0644\u0631\u0648\u0627\u0626\u064A \u0627\u0644\u062A\u0627\u0644\u064A \u0645\u0646 \u0623\u064A \u0623\u0644\u0641\u0627\u0638 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0627\u062F\u0639\u0627\u0621\u0627\u062A \u0623\u0644\u0648\u0647\u064A\u0629 \u0623\u0648 \u0645\u0641\u0627\u0647\u064A\u0645 \u0645\u062E\u0627\u0644\u0641\u0629 \u0644\u0644\u0634\u0631\u064A\u0639\u0629 \u0627\u0644\u0625\u0633\u0644\u0627\u0645\u064A\u0629\u060C \u0645\u0639 \u0625\u0639\u0627\u062F\u0629 \u0643\u062A\u0627\u0628\u062A\u0647\u0627 \u0628\u0623\u0633\u0644\u0648\u0628 \u0623\u062F\u0628\u064A \u0628\u0644\u064A\u063A \u0645\u062A\u0646\u0627\u063A\u0645 \u0648\u0645\u062A\u0646\u0627\u0633\u0628 \u062A\u0645\u0627\u0645\u0627\u064B \u0645\u0639 \u0633\u064A\u0627\u0642 \u0627\u0644\u0645\u0634\u0647\u062F:
 1. \u0627\u0633\u062A\u0628\u062F\u0644 \u0623\u064A \u0630\u0643\u0631 \u0644\u0644\u0622\u0644\u0647\u0629 \u0627\u0644\u062E\u064A\u0627\u0644\u064A\u0629 \u0628\u0628\u062F\u064A\u0644 \u0623\u062F\u0628\u064A \u0641\u062E\u0645 \u064A\u0644\u0627\u0626\u0645 \u0627\u0644\u0633\u064A\u0627\u0642 \u0627\u0644\u062F\u0631\u0627\u0645\u064A:
    - \u0641\u064A \u0642\u0648\u0649 \u0627\u0644\u0639\u0646\u0627\u0635\u0631 \u0648\u0627\u0644\u0645\u0639\u0627\u0631\u0643: (\u0633\u064A\u062F \u0627\u0644\u0631\u0639\u062F\u060C \u0639\u0627\u0647\u0644 \u0627\u0644\u0635\u0648\u0627\u0639\u0642\u060C \u0623\u0645\u064A\u0631 \u0627\u0644\u062D\u0631\u0628\u060C \u0628\u0637\u0644 \u0627\u0644\u0645\u0639\u0627\u0631\u0643\u060C \u062D\u0627\u0635\u062F \u0627\u0644\u0623\u0631\u0648\u0627\u062D\u060C \u0633\u064A\u062F \u0627\u0644\u0638\u0644\u0627\u0645\u060C \u0633\u0644\u0637\u0627\u0646 \u0627\u0644\u0636\u064A\u0627\u0621...).
@@ -1302,11 +1460,11 @@ router2.post("/gemini/sanitize", async (req, res) => {
 3. \u0644\u0627 \u062A\u063A\u064A\u0631 \u062D\u0628\u0643\u0629 \u0627\u0644\u0623\u062D\u062F\u0627\u062B \u0623\u0648 \u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0634\u062E\u0635\u064A\u0627\u062A\u060C \u0648\u0644\u0627 \u062A\u0636\u0641 \u0623\u064A \u0645\u0642\u062F\u0645\u0627\u062A \u0623\u0648 \u0647\u0648\u0627\u0645\u0634 \u0623\u0648 \u062A\u0639\u0644\u064A\u0642\u0627\u062A \u0645\u0646 \u0642\u0628\u0644\u0643. \u0623\u0639\u062F \u0627\u0644\u0646\u0635 \u0627\u0644\u0631\u0648\u0627\u0626\u064A \u0627\u0644\u0645\u0646\u0642\u0649 \u0641\u0642\u0637:
 
 ${text2.substring(0, 8e3)}`;
-        const response = await ai.models.generateContent({
-          model: "gemini-2.5-flash",
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          config: { temperature: 0.3 }
-        });
+        const response = await runTextWithModelDiscovery(
+          apiKey,
+          [{ role: "user", parts: [{ text: prompt }] }],
+          { generationConfig: { temperature: 0.3 } }
+        );
         if (response && response.text && response.text.trim()) {
           const finalClean = sanitizeIslamicContent(response.text.trim());
           return res.json({ sanitizedText: finalClean, modified: true, method: "ai" });
@@ -1368,7 +1526,7 @@ router3.post("/upload", async (req, res) => {
 var upload_default = router3;
 
 // api-server/src/lib/imageModeration.ts
-var import_crypto = __toESM(require("crypto"), 1);
+var import_crypto2 = __toESM(require("crypto"), 1);
 var import_fs2 = __toESM(require("fs"), 1);
 var import_path2 = __toESM(require("path"), 1);
 init_src();
@@ -1465,7 +1623,7 @@ async function getDbModerationKey() {
   return "";
 }
 function hashImageInput(input) {
-  return import_crypto.default.createHash("sha256").update(input).digest("hex");
+  return import_crypto2.default.createHash("sha256").update(input).digest("hex");
 }
 function markImageCleanInCache(hash) {
   if (verifiedCleanImageHashes.size >= MAX_CACHE_SIZE) {
@@ -1763,7 +1921,7 @@ async function queueImageForAdminApproval({
     if (doubleCheck?.rows?.length) {
       return { checked: true, isFlagged: true, requestCreated: false, reason: inspection.reason };
     }
-    const requestId = import_crypto.default.randomUUID();
+    const requestId = import_crypto2.default.randomUUID();
     await db.execute(import_drizzle_orm.sql`
       INSERT INTO image_moderation_requests
         (id, user_uid, display_name, username, image_type, novel_id, novel_title, image_url, image_hash, reason, status, created_at)
@@ -2347,6 +2505,12 @@ router4.put("/users/:uid", async (req, res) => {
         });
       }
       data.username = cleanUsername;
+    }
+    if (typeof data.photoURL === "string" && /^(https?:\/\/|data:image\/|\/api\/)/i.test(data.photoURL.trim())) {
+      data.photoURL = "";
+    }
+    if (typeof data.bannerURL === "string" && /^(https?:\/\/|data:image\/|\/api\/)/i.test(data.bannerURL.trim())) {
+      data.bannerURL = "";
     }
     const rows = await db.update(usersTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm2.eq)(usersTable.uid, uid)).returning();
     if (!rows.length) return res.status(404).json({ error: "User not found" });
@@ -2951,7 +3115,7 @@ var import_express13 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm11 = require("drizzle-orm");
-var import_crypto2 = __toESM(require("crypto"), 1);
+var import_crypto3 = __toESM(require("crypto"), 1);
 var router13 = (0, import_express13.Router)();
 async function authenticateAuthor(req) {
   let token = "";
@@ -2979,9 +3143,9 @@ async function authenticateAuthor(req) {
     user = await db.select().from(usersTable).where((0, import_drizzle_orm11.eq)(usersTable.username, token.toLowerCase())).limit(1);
   }
   if (!user.length && token.includes("@")) {
-    const newUid = "user_" + import_crypto2.default.randomUUID().replace(/-/g, "").substring(0, 24);
+    const newUid = "user_" + import_crypto3.default.randomUUID().replace(/-/g, "").substring(0, 24);
     const authorName = req.body && (req.body.authorName || req.body.author && req.body.author.displayName) || token.split("@")[0];
-    const username = "writer_" + import_crypto2.default.randomBytes(3).toString("hex");
+    const username = "writer_" + import_crypto3.default.randomBytes(3).toString("hex");
     const created = await db.insert(usersTable).values({
       uid: newUid,
       email: token.toLowerCase(),
@@ -3091,7 +3255,7 @@ router13.post("/external/import", async (req, res) => {
         message: "\u062D\u0642\u0644 \u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 (title \u0623\u0648 novel.title) \u0645\u0637\u0644\u0648\u0628 \u0648\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0631\u0643\u0647 \u0641\u0627\u0631\u063A\u0627\u064B."
       });
     }
-    const novelId = novelData.id || import_crypto2.default.randomUUID();
+    const novelId = novelData.id || import_crypto3.default.randomUUID();
     const novelTitle = sanitizeIslamicContent(novelData.title.trim());
     const novelGenre = novelData.genre || Array.isArray(novelData.genres) && novelData.genres[0] || "drama";
     const novelSummary = sanitizeIslamicContent(novelData.summary || novelData.description || "");
@@ -3134,7 +3298,7 @@ router13.post("/external/import", async (req, res) => {
       for (let i = 0; i < chaptersData.length; i++) {
         const ch = chaptersData[i];
         if (!ch || !ch.title) continue;
-        const chapterId = ch.id || import_crypto2.default.randomUUID();
+        const chapterId = ch.id || import_crypto3.default.randomUUID();
         const chapterOrder = typeof ch.order === "number" ? ch.order : typeof ch.chapterNumber === "number" ? ch.chapterNumber : i + 1;
         const chapterTitle = sanitizeIslamicContent(ch.title.trim());
         const chapterContent = sanitizeIslamicContent(ch.content || ch.text || ch.body || "");
@@ -3220,7 +3384,7 @@ router13.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
       if (!ch || !ch.title) continue;
       const order = typeof ch.order === "number" ? ch.order : startOrder + i;
       const row = await db.insert(chaptersTable).values({
-        id: ch.id || import_crypto2.default.randomUUID(),
+        id: ch.id || import_crypto3.default.randomUUID(),
         novelId,
         title: sanitizeIslamicContent(ch.title.trim()),
         content: sanitizeIslamicContent(ch.content || ""),
