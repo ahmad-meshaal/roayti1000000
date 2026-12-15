@@ -35,23 +35,42 @@ function resolveApiKeys(req: any, bodyUserKey?: string, configUserKey?: string):
   return { keys, userProvided: clientKey.length > 10 };
 }
 
+function extractRawGoogleError(errMsg: string): string {
+  try {
+    const idx = errMsg.indexOf("{");
+    if (idx !== -1) {
+      const parsed = JSON.parse(errMsg.slice(idx));
+      if (parsed?.error?.message) return String(parsed.error.message);
+    }
+  } catch {}
+  return errMsg;
+}
+
 function formatGeminiError(errMsg: string): { status: number; error: string } {
-  const lower = errMsg.toLowerCase();
+  const cleanDetail = extractRawGoogleError(errMsg);
+  const lower = cleanDetail.toLowerCase();
+
   if (lower.includes("api_key_invalid") || lower.includes("api key not valid") || lower.includes("invalid api key")) {
     return {
       status: 400,
-      error: "⚠️ مفتاح Gemini المدخل غير صالح. يرجى التوجه إلى «الإعدادات» والتأكد من نسخه بشكل صحيح من Google AI Studio.",
+      error: `⚠️ مفتاح Gemini المدخل غير صالح. يرجى التأكد من نسخه بشكل صحيح من Google AI Studio.\n(${cleanDetail})`,
+    };
+  }
+  if (lower.includes("limit: 0")) {
+    return {
+      status: 429,
+      error: `⚠️ Google AI Studio أعاد حد استخدام (limit: 0) لهذا النموذج على هذا المفتاح/المشروع — هذا لا يعني أنك استهلكت حصتك، بل أن هذا النموذج غير مفعّل مجاناً لهذا المشروع أو المنطقة في Google Cloud. جرّب إنشاء مفتاح جديد في مشروع جديد (New Project) من Google AI Studio.\n(رد Google الفعلي: ${cleanDetail})`,
     };
   }
   if (lower.includes("resource_exhausted") || lower.includes("quota") || lower.includes("429")) {
     return {
       status: 429,
-      error: "⚠️ تم استهلاك الحصة المتاحة لمفتاح Gemini حالياً. انتظر قليلاً ثم أعد المحاولة أو استخدم مفتاحاً آخر في «الإعدادات».",
+      error: `⚠️ حدّ الطلبات المؤقت من Google Gemini (429): انتظر بضع ثوانٍ ثم أعد المحاولة.\n(رد Google الفعلي: ${cleanDetail})`,
     };
   }
   return {
     status: 500,
-    error: `⚠️ تعذر إتمام الطلب عبر الذكاء الاصطناعي (${errMsg}). يرجى التحقق من مفتاحك في «الإعدادات».`,
+    error: `⚠️ تعذر إتمام الطلب عبر الذكاء الاصطناعي: ${cleanDetail}`,
   };
 }
 
@@ -61,27 +80,55 @@ function stripModelPrefix(name: string): string {
 
 function rankTextModel(id: string): number {
   const m = id.toLowerCase();
-  if (m === "gemini-3.8-flash") return 0;
-  if (m.startsWith("gemini-3") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 10;
-  if (m === "gemini-2.5-flash") return 20;
-  if (m === "gemini-2.5-flash-lite") return 25;
-  if (m.startsWith("gemini-3") && m.includes("pro")) return 30;
-  if (m.startsWith("gemini-2.5") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 35;
-  if (m.startsWith("gemini-2.5") && m.includes("pro")) return 40;
-  if (m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio") && !m.includes("live")) return 50;
-  if (m.includes("pro") && !m.includes("image") && !m.includes("vision")) return 60;
+  // Prefer stable Flash & Flash-Lite models that have generous free-tier quotas first
+  if (m === "gemini-2.5-flash") return 0;
+  if (m === "gemini-2.5-flash-lite") return 5;
+  if (m === "gemini-3.8-flash") return 10;
+  if (m === "gemini-3-flash-preview" || m === "gemini-3.0-flash") return 12;
+  if (m.startsWith("gemini-2.5") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 15;
+  if (m.startsWith("gemini-3") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 20;
+  if (m === "gemini-2.0-flash-lite" || m === "gemini-2.0-flash") return 30;
+  if (m.includes("flash-lite") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 35;
+  if (m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio") && !m.includes("live")) return 40;
+  if (m === "gemini-2.5-pro") return 55;
+  if (m.includes("pro") && !m.includes("image") && !m.includes("vision") && !m.includes("exp")) return 60;
+  if (m.startsWith("gemma-3") && !m.includes("1b")) return 80;
   return 100;
 }
 
 function rankImageModel(id: string): number {
   const m = id.toLowerCase();
-  if (m.startsWith("gemini-3") && m.includes("flash") && m.includes("image")) return 5;
-  if (m.startsWith("gemini-3") && m.includes("image")) return 10;
-  if (m === "gemini-2.5-flash-image") return 15;
+  if (m === "gemini-2.5-flash-image") return 5;
+  if (m.startsWith("gemini-3") && m.includes("flash") && m.includes("image")) return 10;
+  if (m.startsWith("gemini-3") && m.includes("image")) return 15;
   if (m.includes("image")) return 25;
   if (m.startsWith("imagen-4")) return 35;
   if (m.startsWith("imagen-3")) return 40;
   return 60;
+}
+
+async function fetchGoogleModelsList(apiKey: string): Promise<{ ok: boolean; status: number; errorDetail?: string; models: any[] }> {
+  const resp = await fetch(`${GEMINI_BASE}/models?key=${encodeURIComponent(apiKey)}&pageSize=100`);
+  const raw = await resp.text();
+  let data: any = null;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { ok: false, status: resp.status, errorDetail: raw.slice(0, 200), models: [] };
+  }
+  if (!resp.ok || data?.error) {
+    return {
+      ok: false,
+      status: resp.status,
+      errorDetail: data?.error?.message || `HTTP ${resp.status}`,
+      models: [],
+    };
+  }
+  return {
+    ok: true,
+    status: resp.status,
+    models: Array.isArray(data?.models) ? data.models : [],
+  };
 }
 
 async function discoverModelsForKey(apiKey: string): Promise<DiscoveredModels> {
@@ -93,24 +140,25 @@ async function discoverModelsForKey(apiKey: string): Promise<DiscoveredModels> {
 
   const fallback: DiscoveredModels = {
     fetchedAt: Date.now(),
-    textModels: ["gemini-3.8-flash", "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-pro-preview"],
-    imageContentModels: ["gemini-3.8-flash-image", "gemini-3.1-flash-image-preview", "gemini-3-pro-image-preview", "gemini-2.5-flash-image"],
-    imagenModels: ["imagen-4.0-generate-001", "imagen-3.0-generate-002"],
+    textModels: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-3-flash-preview", "gemma-3-27b-it"],
+    imageContentModels: ["gemini-2.5-flash-image", "gemini-3.1-flash-image-preview", "gemini-2.0-flash-exp-image-generation"],
+    imagenModels: ["imagen-3.0-generate-002", "imagen-4.0-generate-001"],
   };
 
   try {
-    const resp = await fetch(`${GEMINI_BASE}/models?key=${encodeURIComponent(apiKey)}&pageSize=100`);
-    if (!resp.ok) {
+    const listed = await fetchGoogleModelsList(apiKey);
+    if (!listed.ok) {
+      if (listed.errorDetail && (listed.errorDetail.toLowerCase().includes("api_key_invalid") || listed.errorDetail.toLowerCase().includes("api key not valid"))) {
+        throw new Error(listed.errorDetail);
+      }
       return fallback;
     }
-    const data: any = await resp.json();
-    const models = Array.isArray(data?.models) ? data.models : [];
 
     const textList: string[] = [];
     const imgContentList: string[] = [];
     const imagenList: string[] = [];
 
-    for (const item of models) {
+    for (const item of listed.models) {
       const id = stripModelPrefix(String(item?.name || ""));
       if (!id) continue;
       const methods: string[] = Array.isArray(item?.supportedGenerationMethods) ? item.supportedGenerationMethods : [];
@@ -125,13 +173,14 @@ async function discoverModelsForKey(apiKey: string): Promise<DiscoveredModels> {
         if (lower.includes("image") || lower.includes("nano-banana")) {
           imgContentList.push(id);
         } else if (
-          lower.includes("gemini") &&
+          (lower.includes("gemini") || lower.includes("gemma")) &&
           !lower.includes("embedding") &&
           !lower.includes("tts") &&
           !lower.includes("native-audio") &&
           !lower.includes("live") &&
           !lower.includes("robotics") &&
-          !lower.includes("computer-use")
+          !lower.includes("computer-use") &&
+          !lower.includes("deep-research")
         ) {
           textList.push(id);
         }
@@ -151,7 +200,10 @@ async function discoverModelsForKey(apiKey: string): Promise<DiscoveredModels> {
 
     modelDiscoveryCache.set(cid, result);
     return result;
-  } catch {
+  } catch (err: any) {
+    if (String(err?.message || "").toLowerCase().includes("api key") || String(err?.message || "").toLowerCase().includes("api_key")) {
+      throw err;
+    }
     return fallback;
   }
 }
@@ -170,7 +222,7 @@ async function callGeminiGenerateContentREST(
   if (generationConfig && Object.keys(generationConfig).length > 0) {
     payload.generationConfig = generationConfig;
   }
-  if (safetySettings && safetySettings.length > 0) {
+  if (safetySettings && safetySettings.length > 0 && !cleanId.toLowerCase().includes("gemma")) {
     payload.safetySettings = safetySettings;
   }
 
@@ -190,7 +242,7 @@ async function callGeminiGenerateContentREST(
 
   if (!resp.ok || json?.error) {
     const errDetail = json?.error?.message || JSON.stringify(json?.error || rawText);
-    const err: any = new Error(`got status: ${resp.status} ${resp.statusText}. ${JSON.stringify({ error: json?.error || { message: errDetail } })}`);
+    const err: any = new Error(`[${cleanId}] ${errDetail}`);
     err.statusCode = resp.status;
     err.rawMessage = errDetail;
     throw err;
@@ -256,18 +308,16 @@ async function runTextWithModelDiscovery(
   }
 ): Promise<{ text: string; candidates: any[]; modelUsed: string }> {
   const discovered = await discoverModelsForKey(apiKey);
+  const pref = opts?.preferredModel ? stripModelPrefix(opts.preferredModel) : "";
   const ordered = [
-    ...(opts?.preferredModel && discovered.textModels.includes(stripModelPrefix(opts.preferredModel))
-      ? [stripModelPrefix(opts.preferredModel)]
-      : []),
+    ...(pref && discovered.textModels.includes(pref) ? [pref] : []),
     ...discovered.textModels,
-    ...(opts?.preferredModel ? [stripModelPrefix(opts.preferredModel)] : []),
   ].filter((m, i, arr) => m && arr.indexOf(m) === i);
 
-  let firstAuthOrQuotaErr: any = null;
+  let firstQuotaErr: any = null;
   let lastErr: any = null;
 
-  for (const currentModel of ordered.slice(0, 6)) {
+  for (const currentModel of ordered.slice(0, 12)) {
     try {
       const res = await callGeminiGenerateContentREST(
         apiKey,
@@ -285,13 +335,14 @@ async function runTextWithModelDiscovery(
       if (msg.includes("api_key_invalid") || msg.includes("api key not valid")) {
         throw err;
       }
-      if (!firstAuthOrQuotaErr && (err?.statusCode === 429 || msg.includes("quota"))) {
-        firstAuthOrQuotaErr = err;
+      // Track rate-limit/quota errors ONLY after checking all candidate models
+      if (!firstQuotaErr && (err?.statusCode === 429 || msg.includes("quota"))) {
+        firstQuotaErr = err;
       }
     }
   }
 
-  throw firstAuthOrQuotaErr || lastErr || new Error("No working Gemini text model found for this API key");
+  throw lastErr || firstQuotaErr || new Error("No working Gemini text model found for this API key");
 }
 
 function containsDisallowedVisualRequest(text: string): string | null {
@@ -319,6 +370,19 @@ function containsDisallowedVisualRequest(text: string): string | null {
   return null;
 }
 
+function sanitizeSvgArtwork(rawSvg: string): string | null {
+  const match = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!match) return null;
+  let svg = match[0];
+  svg = svg
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/<image[^>]*>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, "")
+    .replace(/javascript:/gi, "");
+  return svg;
+}
+
 router.post("/gemini/verify-key", async (req, res) => {
   try {
     const bodyKey = (req.body?.apiKey as string) || "";
@@ -329,20 +393,32 @@ router.post("/gemini/verify-key", async (req, res) => {
     }
 
     const activeKey = keys[0];
-    // Invalidate stale cache on explicit verification
     modelDiscoveryCache.delete(keyCacheId(activeKey));
 
-    const result = await runTextWithModelDiscovery(
-      activeKey,
-      [{ role: "user", parts: [{ text: "Reply with OK" }] }],
-      { generationConfig: { maxOutputTokens: 16, temperature: 0 } }
-    );
+    // Step 1: Check key authenticity against official Google /models directory first
+    const listed = await fetchGoogleModelsList(activeKey);
+    if (!listed.ok) {
+      const formatted = formatGeminiError(listed.errorDetail || `HTTP ${listed.status}`);
+      return res.status(formatted.status).json({ valid: false, error: formatted.error });
+    }
 
-    return res.json({
-      valid: true,
-      modelUsed: result.modelUsed,
-      message: `تم التحقق من المفتاح بنجاح (${result.modelUsed}) ✓`,
-    });
+    // Step 2: Try a quick generation across discovered text models
+    try {
+      const result = await runTextWithModelDiscovery(
+        activeKey,
+        [{ role: "user", parts: [{ text: "Reply with OK" }] }],
+        { generationConfig: { maxOutputTokens: 16, temperature: 0 } }
+      );
+
+      return res.json({
+        valid: true,
+        modelUsed: result.modelUsed,
+        message: `تم التحقق من المفتاح بنجاح (${result.modelUsed}) ✓`,
+      });
+    } catch (genErr: any) {
+      const formatted = formatGeminiError(genErr?.message || "Generation check failed");
+      return res.status(formatted.status).json({ valid: false, error: formatted.error });
+    }
   } catch (err: any) {
     const formatted = formatGeminiError(err?.message || "Invalid key");
     return res.status(formatted.status).json({ valid: false, error: formatted.error });
@@ -350,7 +426,7 @@ router.post("/gemini/verify-key", async (req, res) => {
 });
 
 router.post("/gemini/generate", async (req, res) => {
-  const { model = "gemini-3.8-flash", contents, config, userApiKey: topLevelUserKey } = req.body as {
+  const { model = "gemini-2.5-flash", contents, config, userApiKey: topLevelUserKey } = req.body as {
     model?: string;
     contents: { role: string; parts: { text: string }[] }[] | string;
     config?: Record<string, unknown>;
@@ -502,7 +578,7 @@ If REJECTED, respond with JSON only:
 If ALLOWED, write a detailed artistic English prompt for a vertical portrait book cover (3:4) that:
 - Depicts ONLY inanimate atmospheric scenery, architecture, nature (mountains, deserts, oceans, forests without creatures, night sky, moon, clouds, fog, rain, sunlight), and atmospheric objects (ancient books, lanterns, parchment, keys, gates, castles, embers, light beams, geometric/arabesque art).
 - Explicitly enforces ZERO humans, ZERO faces, ZERO silhouettes of people, ZERO animals, ZERO birds, ZERO living creatures, ZERO shirk/occult symbols, ZERO religious mockery.
-- Explicitly instructs the image model to render the exact book title text "${cleanTitle}" clearly and legibly in bold, elegant literary book-cover typography (for Arabic text, clean artistic Arabic calligraphy/display script) centered near the top or center-upper third of the cover.
+- Explicitly instructs the image model to render the exact book title text "${cleanTitle}" clearly and legibly in bold, elegant literary book-cover typography centered near the top or upper half.
 
 Respond with valid JSON ONLY:
 {"allowed": true, "imagePrompt": "..."}`;
@@ -540,8 +616,6 @@ Respond with valid JSON ONLY:
     const strictSuffix = ` Mandatory visual constraints: absolutely zero humans, zero people, zero faces, zero silhouettes of living beings, zero animals, zero birds, zero creatures, zero statues of living beings, zero idols, zero crosses, zero occult symbols, zero religious disrespect. Only inanimate nature, architecture, atmospheric lighting, inanimate objects, and clear book cover title "${cleanTitle}".`;
 
     const tryGenerateCoverBytes = async (promptToUse: string): Promise<{ mimeType: string; data: string } | null> => {
-      let imgErr: any = null;
-
       for (const imgModel of discovered.imageContentModels) {
         for (const useImageConfig of [true, false]) {
           try {
@@ -562,7 +636,6 @@ Respond with valid JSON ONLY:
               };
             }
           } catch (err: any) {
-            imgErr = err;
             req.log.warn({ imgModel, useImageConfig, err: err?.message }, "Gemini image generation attempt failed");
             if (!String(err?.message || "").toLowerCase().includes("imageconfig")) {
               break;
@@ -576,12 +649,10 @@ Respond with valid JSON ONLY:
           const img = await callImagenPredictREST(activeKey, imagenModel, promptToUse, "3:4");
           if (img) return img;
         } catch (err: any) {
-          imgErr = err;
           req.log.warn({ imagenModel, err: err?.message }, "Imagen generation attempt failed");
         }
       }
 
-      if (imgErr) throw imgErr;
       return null;
     };
 
@@ -620,43 +691,69 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
     };
 
     let generated = await tryGenerateCoverBytes(safeImagePrompt + strictSuffix);
-    if (!generated) {
-      return res.status(500).json({ error: "⚠️ لم يُرجع الذكاء الاصطناعي صورة للغلاف. يرجى المحاولة بوصف أوضح أو التأكد من صلاحيات مفتاح Google AI Studio." });
-    }
-
-    let check = await verifyGeneratedCoverSafe(generated.mimeType, generated.data);
-    if (!check.safe) {
-      const ultraSafePrompt = `Minimalist atmospheric book cover artwork (3:4 portrait). Pure inanimate landscape and sky geometry (dramatic horizon, clouds, lantern light, ancient archway or desert dunes under starry night sky), completely empty of any people, faces, silhouettes, animals, birds, creatures, idols, crosses or magic symbols. Prominent elegant literary book title "${cleanTitle}" centered nicely at the top.`;
-      const retryGenerated = await tryGenerateCoverBytes(ultraSafePrompt);
-      if (retryGenerated) {
-        const retryCheck = await verifyGeneratedCoverSafe(retryGenerated.mimeType, retryGenerated.data);
-        if (retryCheck.safe) {
-          generated = retryGenerated;
-          check = retryCheck;
+    if (generated) {
+      let check = await verifyGeneratedCoverSafe(generated.mimeType, generated.data);
+      if (!check.safe) {
+        const ultraSafePrompt = `Minimalist atmospheric book cover artwork (3:4 portrait). Pure inanimate landscape and sky geometry (dramatic horizon, clouds, lantern light, ancient archway or desert dunes under starry night sky), completely empty of any people, faces, silhouettes, animals, birds, creatures, idols, crosses or magic symbols. Prominent elegant literary book title "${cleanTitle}" centered nicely at the top.`;
+        const retryGenerated = await tryGenerateCoverBytes(ultraSafePrompt);
+        if (retryGenerated) {
+          const retryCheck = await verifyGeneratedCoverSafe(retryGenerated.mimeType, retryGenerated.data);
+          if (retryCheck.safe) {
+            generated = retryGenerated;
+            check = retryCheck;
+          }
         }
       }
+
+      if (!check.safe) {
+        return res.status(400).json({
+          error: `⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${check.reason || "ذوات أرواح أو رموز غير مسموح بها"}). يرجى تعديل الوصف ليكون مشهداً طبيعياً أو معمارياً فقط.`,
+          rejected: true,
+        });
+      }
+
+      return res.json({
+        imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`,
+        promptUsed: safeImagePrompt,
+      });
     }
 
-    if (!check.safe) {
-      return res.status(400).json({
-        error: `⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${check.reason || "ذوات أرواح أو رموز غير مسموح بها"}). يرجى تعديل الوصف ليكون مشهداً طبيعياً أو معمارياً فقط.`,
-        rejected: true,
-      });
+    // Fallback when Google's raster image models return limit:0 / unavailable on free-tier keys:
+    // Use the customer's active Gemini text model to design high-art bespoke SVG book cover artwork + exact novel title!
+    const svgPrompt = `You are a master book cover designer and SVG vector artist.
+Create a rich, layered, atmospheric vertical book cover SVG artwork (exact viewBox="0 0 800 1066", width="800", height="1066") matching:
+- Novel Title: "${cleanTitle}"
+- Genre: "${genre}"
+- Scene Description: "${cleanDesc}"
+
+STRICT VISUAL & ISLAMIC RULES (ZERO EXCEPTIONS):
+1. ZERO living beings with souls (ذوات أرواح): NO humans, faces, eyes, silhouettes of people, animals, birds, insects, creatures, or statues.
+2. ZERO shirk, idols, crosses, pentagrams, witchcraft symbols, or religious mockery.
+3. Depict ONLY atmospheric inanimate scenery matching the description using layered <defs> (<linearGradient>, <radialGradient>, <filter>), dramatic skies/moons/stars/lighting, mountains/dunes/ocean waves/architecture/arches/trees/lanterns/open books/paths/geometric borders/arabesque frames.
+4. Render the exact novel title "${cleanTitle}" boldly, legibly, and artistically near the upper-center of the cover inside the SVG (using clean <text font-family="Amiri, Cairo, serif" font-weight="700" text-anchor="middle" x="400" ...>, wrapping across 2 <text> lines if the title is long, with a subtle dark/light contrast backing or shadow so it's crystal clear).
+5. Include clean bottom watermark/label "روايتي" subtly near y="1015".
+6. Output ONLY valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1066" width="800" height="1066">...</svg> with NO markdown code fences and NO <script> or external URLs.`;
+
+    const svgResult = await runTextWithModelDiscovery(
+      activeKey,
+      [{ role: "user", parts: [{ text: svgPrompt }] }],
+      { generationConfig: { temperature: 0.7, maxOutputTokens: 4096 } }
+    );
+
+    const safeSvg = sanitizeSvgArtwork(svgResult.text || "");
+    if (!safeSvg) {
+      return res.status(500).json({ error: "⚠️ تعذر توليد تصميم الغلاف. يرجى إعادة المحاولة بوصف أوضح." });
     }
 
     return res.json({
-      imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`,
+      svgArtwork: safeSvg,
+      title: cleanTitle,
       promptUsed: safeImagePrompt,
+      modelUsed: svgResult.modelUsed,
     });
   } catch (err: any) {
     req.log.error({ err }, "Generate cover failed");
-    const errMsg = err?.message || String(err || "Unknown error");
-    const formatted = formatGeminiError(errMsg);
-    if (errMsg.toLowerCase().includes("billing") || errMsg.toLowerCase().includes("not available in your country")) {
-      return res.status(400).json({
-        error: `⚠️ نموذج توليد الصور غير مفعّل لهذا المفتاح أو المنطقة في Google AI Studio (${errMsg}).`,
-      });
-    }
+    const formatted = formatGeminiError(err?.message || String(err || "Unknown error"));
     return res.status(formatted.status).json({ error: formatted.error });
   }
 });

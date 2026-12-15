@@ -13,15 +13,30 @@ export const getCustomGeminiApiKey = (): string => {
   return (localStorage.getItem('custom_gemini_api_key') || '').trim();
 };
 
+function extractGoogleDetail(errMsg: string): string {
+  try {
+    const idx = errMsg.indexOf('{');
+    if (idx !== -1) {
+      const parsed = JSON.parse(errMsg.slice(idx));
+      if (parsed?.error?.message) return String(parsed.error.message);
+    }
+  } catch {}
+  return errMsg;
+}
+
 function formatGeminiClientError(errMsg: string): string {
-  const lower = (errMsg || '').toLowerCase();
+  const detail = extractGoogleDetail(errMsg || '');
+  const lower = detail.toLowerCase();
   if (lower.includes('api_key_invalid') || lower.includes('api key not valid') || lower.includes('invalid api key')) {
-    return '⚠️ مفتاح Gemini المدخل غير صالح. يرجى التوجه إلى «الإعدادات» والتأكد من نسخه بشكل صحيح من Google AI Studio.';
+    return `⚠️ مفتاح Gemini المدخل غير صالح. يرجى التأكد من نسخه بشكل صحيح من Google AI Studio.\n(${detail})`;
+  }
+  if (lower.includes('limit: 0')) {
+    return `⚠️ أعاد Google AI Studio حد استخدام (limit: 0) لهذا النموذج على هذا المفتاح/المشروع. جرّب إنشاء مفتاح جديد في مشروع جديد (New Project) من Google AI Studio.\n(رد Google الفعلي: ${detail})`;
   }
   if (lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('429')) {
-    return '⚠️ تم استهلاك الحصة المتاحة لمفتاح Gemini حالياً. انتظر قليلاً ثم أعد المحاولة أو استخدم مفتاحاً آخر في «الإعدادات».';
+    return `⚠️ حدّ طلبات مؤقت من Google Gemini (429): انتظر بضع ثوانٍ ثم أعد المحاولة.\n(رد Google الفعلي: ${detail})`;
   }
-  return errMsg;
+  return detail;
 }
 
 export const getAiErrorMessage = (error: any): string => {
@@ -58,44 +73,68 @@ async function safeParseJson(response: Response): Promise<{ ok: boolean; status:
 
 function rankTextModel(id: string): number {
   const m = id.toLowerCase();
-  if (m === 'gemini-3.8-flash') return 0;
-  if (m.startsWith('gemini-3') && m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('audio')) return 10;
-  if (m === 'gemini-2.5-flash') return 20;
-  if (m === 'gemini-2.5-flash-lite') return 25;
-  if (m.startsWith('gemini-3') && m.includes('pro')) return 30;
-  if (m.startsWith('gemini-2.5') && m.includes('flash') && !m.includes('image')) return 35;
-  if (m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('audio') && !m.includes('live')) return 50;
-  if (m.includes('pro') && !m.includes('image') && !m.includes('vision')) return 60;
+  if (m === 'gemini-2.5-flash') return 0;
+  if (m === 'gemini-2.5-flash-lite') return 5;
+  if (m === 'gemini-3.8-flash') return 10;
+  if (m === 'gemini-3-flash-preview' || m === 'gemini-3.0-flash') return 12;
+  if (m.startsWith('gemini-2.5') && m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('audio')) return 15;
+  if (m.startsWith('gemini-3') && m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('audio')) return 20;
+  if (m === 'gemini-2.0-flash-lite' || m === 'gemini-2.0-flash') return 30;
+  if (m.includes('flash-lite') && !m.includes('image') && !m.includes('tts') && !m.includes('audio')) return 35;
+  if (m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('audio') && !m.includes('live')) return 40;
+  if (m === 'gemini-2.5-pro') return 55;
+  if (m.includes('pro') && !m.includes('image') && !m.includes('vision') && !m.includes('exp')) return 60;
+  if (m.startsWith('gemma-3') && !m.includes('1b')) return 80;
   return 100;
 }
 
 function rankImageModel(id: string): number {
   const m = id.toLowerCase();
-  if (m.startsWith('gemini-3') && m.includes('flash') && m.includes('image')) return 5;
-  if (m.startsWith('gemini-3') && m.includes('image')) return 10;
-  if (m === 'gemini-2.5-flash-image') return 15;
+  if (m === 'gemini-2.5-flash-image') return 5;
+  if (m.startsWith('gemini-3') && m.includes('flash') && m.includes('image')) return 10;
+  if (m.startsWith('gemini-3') && m.includes('image')) return 15;
   if (m.includes('image')) return 25;
   if (m.startsWith('imagen-4')) return 35;
   if (m.startsWith('imagen-3')) return 40;
   return 60;
 }
 
+async function listModelsDirect(apiKey: string): Promise<{ ok: boolean; errorDetail?: string; models: any[] }> {
+  const resp = await fetch(`${GEMINI_REST_BASE}/models?key=${encodeURIComponent(apiKey)}&pageSize=100`);
+  const parsed = await safeParseJson(resp);
+  if (!parsed.ok || parsed.data?.error) {
+    return {
+      ok: false,
+      errorDetail: parsed.data?.error?.message || `HTTP ${parsed.status}`,
+      models: [],
+    };
+  }
+  return {
+    ok: true,
+    models: Array.isArray(parsed.data?.models) ? parsed.data.models : [],
+  };
+}
+
 async function discoverModelsDirect(apiKey: string): Promise<{ textModels: string[]; imageModels: string[]; imagenModels: string[] }> {
   const fallback = {
-    textModels: ['gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'],
-    imageModels: ['gemini-3.8-flash-image', 'gemini-3.1-flash-image-preview', 'gemini-3-pro-image-preview', 'gemini-2.5-flash-image'],
-    imagenModels: ['imagen-4.0-generate-001', 'imagen-3.0-generate-002'],
+    textModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.8-flash', 'gemini-3-flash-preview', 'gemma-3-27b-it'],
+    imageModels: ['gemini-2.5-flash-image', 'gemini-3.1-flash-image-preview', 'gemini-2.0-flash-exp-image-generation'],
+    imagenModels: ['imagen-3.0-generate-002', 'imagen-4.0-generate-001'],
   };
   try {
-    const resp = await fetch(`${GEMINI_REST_BASE}/models?key=${encodeURIComponent(apiKey)}&pageSize=100`);
-    const parsed = await safeParseJson(resp);
-    if (!parsed.ok || !Array.isArray(parsed.data?.models)) return fallback;
+    const listed = await listModelsDirect(apiKey);
+    if (!listed.ok) {
+      if (listed.errorDetail && (listed.errorDetail.toLowerCase().includes('api_key_invalid') || listed.errorDetail.toLowerCase().includes('api key not valid'))) {
+        throw new Error(formatGeminiClientError(listed.errorDetail));
+      }
+      return fallback;
+    }
 
     const textModels: string[] = [];
     const imageModels: string[] = [];
     const imagenModels: string[] = [];
 
-    for (const item of parsed.data.models) {
+    for (const item of listed.models) {
       const id = String(item?.name || '').replace(/^models\//, '').trim();
       if (!id) continue;
       const methods: string[] = Array.isArray(item?.supportedGenerationMethods) ? item.supportedGenerationMethods : [];
@@ -106,13 +145,14 @@ async function discoverModelsDirect(apiKey: string): Promise<{ textModels: strin
         if (lower.includes('image') || lower.includes('nano-banana')) {
           imageModels.push(id);
         } else if (
-          lower.includes('gemini') &&
+          (lower.includes('gemini') || lower.includes('gemma')) &&
           !lower.includes('embedding') &&
           !lower.includes('tts') &&
           !lower.includes('native-audio') &&
           !lower.includes('live') &&
           !lower.includes('robotics') &&
-          !lower.includes('computer-use')
+          !lower.includes('computer-use') &&
+          !lower.includes('deep-research')
         ) {
           textModels.push(id);
         }
@@ -128,7 +168,8 @@ async function discoverModelsDirect(apiKey: string): Promise<{ textModels: strin
       imageModels: imageModels.length ? imageModels : fallback.imageModels,
       imagenModels: imagenModels.length ? imagenModels : fallback.imagenModels,
     };
-  } catch {
+  } catch (err: any) {
+    if (err?.message?.includes('غير صالح')) throw err;
     return fallback;
   }
 }
@@ -142,7 +183,7 @@ async function directGenerateText(
   const { userApiKey: _u, safetySettings: _s, ...genCfg } = (config || {}) as Record<string, unknown>;
   let lastErr: any = null;
 
-  for (const modelId of textModels.slice(0, 6)) {
+  for (const modelId of textModels.slice(0, 12)) {
     try {
       const url = `${GEMINI_REST_BASE}/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const resp = await fetch(url, {
@@ -170,7 +211,7 @@ async function directGenerateText(
         }
       } else {
         const msg = parsed.data?.error?.message || `HTTP ${parsed.status}`;
-        lastErr = new Error(formatGeminiClientError(msg));
+        lastErr = new Error(formatGeminiClientError(`[${modelId}] ${msg}`));
         if (msg.toLowerCase().includes('api_key_invalid') || msg.toLowerCase().includes('api key not valid')) {
           throw lastErr;
         }
@@ -197,6 +238,58 @@ function containsDisallowedVisualRequestClient(text: string): string | null {
     return '⛔ ممنوع توليد أغلفة تحتوي على رموز شركية أو وثنية أو استهزاء بالدين. يرجى كتابة وصف أدبي متوافق مع القيم الإسلامية.';
   }
   return null;
+}
+
+function sanitizeSvgArtwork(rawSvg: string): string | null {
+  const match = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!match) return null;
+  return match[0]
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<image[^>]*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
+    .replace(/javascript:/gi, '');
+}
+
+export async function renderSvgToCoverDataUrl(svgMarkup: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const cleanSvg = svgMarkup.includes('xmlns=')
+      ? svgMarkup
+      : svgMarkup.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+
+    const blob = new Blob([cleanSvg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 800;
+        canvas.height = 1066;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(url);
+          reject(new Error('Canvas context unavailable'));
+          return;
+        }
+        ctx.fillStyle = '#0f0f0f';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        resolve(canvas.toDataURL('image/jpeg', 0.9));
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        reject(err);
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Failed to render SVG cover'));
+    };
+
+    img.src = url;
+  });
 }
 
 const generateWithRetry = async (params: any, _provider: 'openai' | 'gemini' = 'gemini', retries = 2, backoff = 2000): Promise<any> => {
@@ -245,7 +338,6 @@ const generateWithRetry = async (params: any, _provider: 'openai' | 'gemini' = '
     }
   }
 
-  // Fallback directly to official Google Gemini REST API using the customer's Settings key if backend route wasn't JSON
   if (shouldFallbackDirect && customKey && customKey.length >= 15) {
     try {
       const normalizedContents = typeof params?.contents === 'string'
@@ -292,8 +384,11 @@ export const verifyGeminiApiKey = async (apiKey: string): Promise<{ valid: boole
     // Fall through to direct Google AI Studio verification
   }
 
-  // Direct verification fallback via Google Gemini REST API
   try {
+    const listed = await listModelsDirect(cleanKey);
+    if (!listed.ok) {
+      return { valid: false, error: formatGeminiClientError(listed.errorDetail || 'Invalid key') };
+    }
     const res = await directGenerateText(
       cleanKey,
       [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
@@ -342,13 +437,22 @@ export const generateNovelCover = async (params: {
 
     const parsed = await safeParseJson(response);
     if (!parsed.isHtmlOrInvalid && response.status !== 404 && response.status !== 502 && response.status !== 503) {
-      if (!parsed.ok || parsed.data?.error || !parsed.data?.imageDataUrl) {
+      if (!parsed.ok || parsed.data?.error) {
         throw new Error(parsed.data?.error || '⚠️ تعذر إنشاء الغلاف بالذكاء الاصطناعي.');
       }
-      return {
-        imageDataUrl: parsed.data.imageDataUrl,
-        promptUsed: parsed.data.promptUsed,
-      };
+      if (parsed.data?.imageDataUrl) {
+        return {
+          imageDataUrl: parsed.data.imageDataUrl,
+          promptUsed: parsed.data.promptUsed,
+        };
+      }
+      if (parsed.data?.svgArtwork) {
+        const rendered = await renderSvgToCoverDataUrl(parsed.data.svgArtwork);
+        return {
+          imageDataUrl: rendered,
+          promptUsed: parsed.data.promptUsed,
+        };
+      }
     }
   } catch (err: any) {
     if (err?.message?.includes('⛔') || err?.message?.includes('⚠️')) {
@@ -361,7 +465,6 @@ export const generateNovelCover = async (params: {
   const safePrompt = `Vertical portrait literary book cover design (aspect ratio 3:4). Atmospheric, moody inanimate scene: "${params.description}". Include the exact novel title "${params.title}" prominently in clear, elegant book cover typography. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO living creatures, NO idols, NO crosses, NO occult symbols, NO religious mockery.`;
 
   let generated: { mimeType: string; data: string } | null = null;
-  let lastImgErr: any = null;
 
   for (const imgModel of imageModels) {
     try {
@@ -383,12 +486,7 @@ export const generateNovelCover = async (params: {
         };
         break;
       }
-      if (parsed.data?.error?.message) {
-        lastImgErr = new Error(formatGeminiClientError(parsed.data.error.message));
-      }
-    } catch (e: any) {
-      lastImgErr = e;
-    }
+    } catch {}
   }
 
   if (!generated) {
@@ -408,38 +506,57 @@ export const generateNovelCover = async (params: {
           generated = { mimeType: pred.mimeType || 'image/png', data: pred.bytesBase64Encoded };
           break;
         }
-      } catch (e: any) {
-        lastImgErr = e;
+      } catch {}
+    }
+  }
+
+  if (generated) {
+    try {
+      const audit = await directGenerateText(customKey, [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `Strict Islamic visual safety check for a novel cover. Reject if image contains ANY living being with a soul (human, face, eye, animal, bird, creature, statue of a being), shirk/idols/cross/occult symbol, or mockery of religion. Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
+            },
+            { inlineData: { mimeType: generated.mimeType, data: generated.data } },
+          ],
+        },
+      ], { temperature: 0.1, maxOutputTokens: 200 });
+      const parsedAudit = JSON.parse(audit.text.replace(/```json\n?|\n?```/g, '').trim());
+      if (parsedAudit?.safe === false) {
+        throw new Error(`⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${parsedAudit.reason || 'ذوات أرواح أو رموز غير مسموح بها'}).`);
       }
+    } catch (auditErr: any) {
+      if (auditErr?.message?.includes('⛔')) throw auditErr;
     }
+
+    return { imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`, promptUsed: safePrompt };
   }
 
-  if (!generated) {
-    throw lastImgErr || new Error('⚠️ لم يُرجع الذكاء الاصطناعي صورة للغلاف. تأكد من صلاحيات مفتاح Google AI Studio.');
-  }
+  // Fallback to bespoke AI-designed SVG book cover rendered cleanly to JPEG
+  const svgRes = await directGenerateText(customKey, [
+    {
+      role: 'user',
+      parts: [
+        {
+          text: `You are a master book cover designer and SVG vector artist.
+Create a rich, layered atmospheric vertical book cover SVG artwork (viewBox="0 0 800 1066", width="800", height="1066") matching:
+- Novel Title: "${params.title}"
+- Genre: "${params.genre || 'drama'}"
+- Scene Description: "${params.description}"
+STRICT RULES: ZERO humans, faces, silhouettes of people, animals, birds, creatures, idols, crosses, occult symbols, or religious mockery. Render only inanimate scenery, architecture, atmospheric lighting, and bold legible cover title typography "${params.title}". Output ONLY <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1066" width="800" height="1066">...</svg>.`,
+        },
+      ],
+    },
+  ], { temperature: 0.7, maxOutputTokens: 4096 });
 
-  // Post-generation Vision check
-  try {
-    const audit = await directGenerateText(customKey, [
-      {
-        role: 'user',
-        parts: [
-          {
-            text: `Strict Islamic visual safety check for a novel cover. Reject if image contains ANY living being with a soul (human, face, eye, animal, bird, creature, statue of a being), shirk/idols/cross/occult symbol, or mockery of religion. Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
-          },
-          { inlineData: { mimeType: generated.mimeType, data: generated.data } },
-        ],
-      },
-    ], { temperature: 0.1, maxOutputTokens: 200 });
-    const parsedAudit = JSON.parse(audit.text.replace(/```json\n?|\n?```/g, '').trim());
-    if (parsedAudit?.safe === false) {
-      throw new Error(`⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${parsedAudit.reason || 'ذوات أرواح أو رموز غير مسموح بها'}).`);
-    }
-  } catch (auditErr: any) {
-    if (auditErr?.message?.includes('⛔')) throw auditErr;
+  const safeSvg = sanitizeSvgArtwork(svgRes.text || '');
+  if (!safeSvg) {
+    throw new Error('⚠️ تعذر توليد تصميم الغلاف بالذكاء الاصطناعي.');
   }
-
-  return { imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`, promptUsed: safePrompt };
+  const rendered = await renderSvgToCoverDataUrl(safeSvg);
+  return { imageDataUrl: rendered, promptUsed: safePrompt };
 };
 
 export const generatePlot = async (
@@ -471,7 +588,7 @@ export const generatePlot = async (
     - Moral Tone: ${moralTone}`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -488,7 +605,7 @@ export const suggestCharacter = async (novelContext: string, characterRole: stri
     Provide the response in ${isEnglish ? 'English' : 'Arabic'}.`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -529,7 +646,7 @@ export const generateChapterContent = async (
     - Moral Tone: ${moralTone}`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -546,7 +663,7 @@ export const generateShortSummary = async (title: string, genre: string, fullSum
     Provide the response in ${isEnglish ? 'English' : 'Arabic (فصحى جذابة)'}.`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -562,7 +679,7 @@ export const generateChapterDescription = async (novelTitle: string, novelSummar
     Provide the response in ${isEnglish ? 'English' : 'Arabic (فصحى بليغة)'}.`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -579,7 +696,7 @@ export const suggestChapterTitle = async (novelTitle: string, novelSummary: stri
     The title should be in ${isEnglish ? 'English' : 'Arabic'}.`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -613,7 +730,7 @@ export const chatAboutNovel = async (
     Provide responses in ${isEnglish ? 'English' : 'Arabic'}.`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -645,7 +762,7 @@ export const editChapterContent = async (
     The content should be in ${isEnglish ? 'English' : 'Arabic'}.`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [{ role: 'user', parts: [{ text: fullPrompt }] }]
   }, 'gemini');
 
@@ -679,7 +796,7 @@ export const continueChapterContent = async (
     Output ONLY the continuation text. No title, no introduction, no explanation.`;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [{ role: 'user', parts: [{ text: prompt }] }]
   }, 'gemini');
 
@@ -688,7 +805,7 @@ export const continueChapterContent = async (
 
 export const generateText = async (prompt: string, config?: any) => {
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     config
   }, 'gemini');
@@ -698,7 +815,7 @@ export const generateText = async (prompt: string, config?: any) => {
 
 export const generateStoryContent = async (promptText: string, config: any = { temperature: 0.7, maxOutputTokens: 8192 }) => {
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash',
     contents: [
       {
         role: 'user',
@@ -723,7 +840,7 @@ export const moderateContent = async (content: string): Promise<{ isSafe: boolea
     Respond with JSON only: {"isSafe": true/false, "reason": "optional reason if not safe"}`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-2.5-flash',
       contents: [{ role: 'user', parts: [{ text: prompt }] }]
     }, 'gemini');
 
