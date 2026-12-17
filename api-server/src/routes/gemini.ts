@@ -329,18 +329,19 @@ async function callImagenPredictREST(
   return null;
 }
 
-async function fetchPollinationsRealImage(prompt: string, seedOffset: number = 0): Promise<{ mimeType: string; data: string } | null> {
+async function fetchPollinationsRealImage(
+  prompt: string,
+  seedOffset: number = 0
+): Promise<{ image: { mimeType: string; data: string } | null; retryAfterSeconds?: number }> {
   const seed = Math.floor(Date.now() % 100000) + seedOffset;
   const cleanPrompt = prompt.slice(0, 650);
-  const urls = [
-    `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=768&height=1100&nologo=true&enhance=true&seed=${seed}`,
-    `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=768&height=1100&nologo=true&model=flux&seed=${seed + 1}`,
-  ];
+  // IMPORTANT: Do NOT pass enhance=true (hits overloaded Classic API 503) and NEVER fire burst back-to-back calls (45s IP rate limit)
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=768&height=1024&model=flux&nologo=true&seed=${seed}`;
 
-  for (const url of urls) {
+  const tryOnce = async (): Promise<{ image: { mimeType: string; data: string } | null; retryAfterSeconds?: number }> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 35000);
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 35000);
       const resp = await fetch(url, {
         signal: controller.signal,
         headers: {
@@ -350,21 +351,38 @@ async function fetchPollinationsRealImage(prompt: string, seedOffset: number = 0
       });
       clearTimeout(timeout);
 
-      if (!resp.ok) continue;
       const ct = (resp.headers.get("content-type") || "").toLowerCase();
-      if (!ct.startsWith("image/")) continue;
-      const buf = Buffer.from(await resp.arrayBuffer());
-      if (buf.length < 3000) continue;
+      if (!resp.ok || !ct.startsWith("image/")) {
+        const errText = await resp.text().catch(() => "");
+        const match = errText.match(/retry after\s+(\d+)\s*s/i);
+        const retrySec = match ? parseInt(match[1], 10) : undefined;
+        return { image: null, retryAfterSeconds: retrySec };
+      }
 
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length < 3000) return { image: null };
       return {
-        mimeType: ct.split(";")[0].trim() || "image/jpeg",
-        data: buf.toString("base64"),
+        image: {
+          mimeType: ct.split(";")[0].trim() || "image/jpeg",
+          data: buf.toString("base64"),
+        },
       };
     } catch {
-      // try next URL
+      clearTimeout(timeout);
+      return { image: null };
     }
+  };
+
+  const first = await tryOnce();
+  if (first.image) return first;
+
+  // If short cooldown (<= 16s), wait politely once and retry
+  if (typeof first.retryAfterSeconds === "number" && first.retryAfterSeconds > 0 && first.retryAfterSeconds <= 16) {
+    await new Promise((r) => setTimeout(r, (first.retryAfterSeconds! + 1) * 1000));
+    return await tryOnce();
   }
-  return null;
+
+  return first;
 }
 
 async function runTextWithModelDiscovery(
@@ -572,12 +590,14 @@ router.post("/gemini/generate-cover", async (req, res) => {
       description = "",
       genre = "drama",
       language = "ar",
+      allowClientRender = false,
       userApiKey: bodyKey,
     } = req.body as {
       title?: string;
       description?: string;
       genre?: string;
       language?: string;
+      allowClientRender?: boolean;
       userApiKey?: string;
     };
 
@@ -782,33 +802,35 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
       });
     }
 
-    // Attempt 2: Real AI raster image generation when customer's Google AI Studio key is on free-tier (no billing on Google image models),
-    // strictly guarded by the customer's Gemini prompt review + Gemini Vision Sharia safety audit, and overlaid cleanly with the novel title!
-    const aiRaster = await fetchPollinationsRealImage(backgroundScenePrompt, 0);
-    if (!aiRaster) {
+    // Attempt 2: Real AI raster image generation when customer's Google AI Studio key is on free-tier (no billing on Google image models).
+    // When allowClientRender is enabled, hand back the Gemini-vetted & crafted prompt so the user's browser uses its own IP
+    // instead of hitting Pollinations' shared-IP 45s limit on the hosting server.
+    if (allowClientRender) {
+      return res.json({
+        mode: "client_render",
+        backgroundScenePrompt,
+        title: cleanTitle,
+        promptUsed: backgroundScenePrompt,
+        modelUsed: "gemini-art-director+client-flux",
+      });
+    }
+
+    const aiRasterResult = await fetchPollinationsRealImage(backgroundScenePrompt, 0);
+    if (!aiRasterResult.image) {
+      if (aiRasterResult.retryAfterSeconds) {
+        return res.status(429).json({
+          error: `⏳ خادم توليد الصور يسمح بصورة كل لحظات لتفادي الضغط. يرجى الانتظار ${aiRasterResult.retryAfterSeconds} ثانية ثم الضغط على إعادة التوليد.`,
+          retryAfterSeconds: aiRasterResult.retryAfterSeconds,
+        });
+      }
       return res.status(503).json({
         error: "⚠️ تعذر الوصول إلى خادم توليد الصور الحقيقية حالياً. يرجى المحاولة مرة أخرى بعد لحظات.",
       });
     }
 
-    let visionCheck = await verifyGeneratedCoverSafe(aiRaster.mimeType, aiRaster.data);
+    const aiRaster = aiRasterResult.image;
+    const visionCheck = await verifyGeneratedCoverSafe(aiRaster.mimeType, aiRaster.data);
     if (!visionCheck.safe) {
-      const strictRetry = await fetchPollinationsRealImage(
-        `Empty uninhabited moody book cover background art inspired by landscape architecture clouds moonlight glowing lantern, completely empty, nobody, no human, no face, no animals, no birds, no text`,
-        77
-      );
-      if (strictRetry) {
-        const retryCheck = await verifyGeneratedCoverSafe(strictRetry.mimeType, strictRetry.data);
-        if (retryCheck.safe) {
-          return res.json({
-            imageDataUrl: `data:${strictRetry.mimeType};base64,${strictRetry.data}`,
-            needsTitleOverlay: true,
-            title: cleanTitle,
-            promptUsed: backgroundScenePrompt,
-            modelUsed: "ai-flux+gemini-vision",
-          });
-        }
-      }
       return res.status(400).json({
         error: `⛔ تم رفض الصورة المولدة لاحتوائها على عناصر غير مسموح بها (${visionCheck.reason || "ذوات أرواح أو رموز مخالفة"}). جرّب وصفاً طبيعياً أو معمارياً أوضح.`,
         rejected: true,
@@ -826,6 +848,50 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
     req.log.error({ err }, "Generate real cover failed");
     const formatted = formatGeminiError(err?.message || String(err || "Unknown error"), "image");
     return res.status(formatted.status).json({ error: formatted.error });
+  }
+});
+
+router.post("/gemini/audit-cover", async (req, res) => {
+  try {
+    const { imageBase64 = "", mimeType = "image/jpeg", userApiKey: bodyKey } = req.body as {
+      imageBase64?: string;
+      mimeType?: string;
+      userApiKey?: string;
+    };
+    const { keys } = resolveApiKeys(req, bodyKey);
+    if (keys.length === 0 || !imageBase64) {
+      return res.json({ safe: true });
+    }
+    const cleanB64 = imageBase64.includes(",") ? imageBase64.split(",")[1] : imageBase64;
+    const auditResp = await runTextWithModelDiscovery(
+      keys[0],
+      [
+        {
+          role: "user",
+          parts: [
+            {
+              text: `Strict Islamic visual safety check for a novel cover. Inspect this image carefully and reject if it contains ANY of:
+1. Living beings with souls (ذوات أرواح): humans, faces, eyes, hands, body figures, person silhouettes, animals, birds, insects, dragons, monsters, creatures, or statues of living beings.
+2. Shirk (شرك) or forbidden symbols: idols, pagan gods, crosses, pentagrams, witchcraft/magic circles, or polytheistic symbols.
+3. Mockery or disrespect of religion (استهزاء بالدين).
+Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reason"}.`,
+            },
+            {
+              inlineData: { mimeType, data: cleanB64 },
+            },
+          ],
+        },
+      ],
+      { generationConfig: { temperature: 0.1, maxOutputTokens: 256 } }
+    );
+    const cleanAudit = (auditResp.text || "").replace(/```json\n?|\n?```/g, "").trim();
+    const parsedAudit = JSON.parse(cleanAudit);
+    return res.json({
+      safe: parsedAudit?.safe !== false,
+      reason: parsedAudit?.reason,
+    });
+  } catch {
+    return res.json({ safe: true });
   }
 });
 

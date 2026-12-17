@@ -500,6 +500,111 @@ export const verifyGeminiApiKey = async (apiKey: string): Promise<{ valid: boole
   }
 };
 
+async function fetchPollinationsClientImage(
+  bgPrompt: string,
+  seedOffset: number = 0
+): Promise<{ base64Url: string; mimeType: string; b64: string }> {
+  const cleanPrompt = bgPrompt.slice(0, 650);
+  const seed = (Date.now() % 100000) + seedOffset;
+  // Use clean model=flux without enhance=true so Classic API doesn't return 503 SERVICE_UNAVAILABLE
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=768&height=1024&model=flux&nologo=true&seed=${seed}`;
+
+  const attemptFetch = async () => {
+    const resp = await fetch(url);
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!resp.ok || !ct.startsWith('image/')) {
+      const errBody = await resp.text().catch(() => '');
+      const retryMatch = errBody.match(/retry after\s+(\d+)\s*s/i);
+      const retrySec = retryMatch ? parseInt(retryMatch[1], 10) : undefined;
+      return { ok: false as const, retrySec, status: resp.status };
+    }
+    const blob = await resp.blob();
+    if (blob.size < 3000) {
+      return { ok: false as const, retrySec: undefined, status: 502 };
+    }
+    const base64Url = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result as string);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+    return {
+      ok: true as const,
+      base64Url,
+      mimeType: blob.type || ct.split(';')[0] || 'image/jpeg',
+      b64: base64Url.split(',')[1] || '',
+    };
+  };
+
+  let res = await attemptFetch();
+  if (!res.ok && typeof res.retrySec === 'number' && res.retrySec > 0 && res.retrySec <= 18) {
+    await delay((res.retrySec + 1) * 1000);
+    res = await attemptFetch();
+  }
+
+  if (!res.ok) {
+    const err: any = new Error(
+      res.retrySec
+        ? `⏳ خادم توليد الصور يسمح بصورة كل بضع ثوانٍ لتخفيف الضغط. يرجى الانتظار ${res.retrySec} ثانية ثم الضغط على إعادة التوليد.`
+        : '⚠️ تعذر توليد الغلاف الحقيقي حالياً. يرجى المحاولة مرة أخرى.'
+    );
+    err.retryAfterSeconds = res.retrySec;
+    throw err;
+  }
+
+  return res;
+}
+
+async function auditGeneratedCoverWithGemini(customKey: string, mimeType: string, b64: string): Promise<void> {
+  // Try backend audit endpoint first
+  try {
+    const resp = await fetch(`${API_BASE}/gemini/audit-cover`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-gemini-api-key': customKey,
+      },
+      body: JSON.stringify({ imageBase64: b64, mimeType, userApiKey: customKey }),
+    });
+    const parsed = await safeParseJson(resp);
+    if (!parsed.isHtmlOrInvalid && parsed.ok && parsed.data?.safe === false) {
+      throw new Error(
+        `⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${parsed.data.reason || 'ذوات أرواح أو رموز غير مسموح بها'}). يرجى تعديل الوصف.`
+      );
+    }
+    if (!parsed.isHtmlOrInvalid && parsed.ok) return;
+  } catch (e: any) {
+    if (e?.message?.includes('⛔')) throw e;
+  }
+
+  // Direct Gemini Vision audit fallback
+  try {
+    const audit = await directGenerateText(
+      customKey,
+      [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `Strict Islamic visual safety check for a novel cover. Reject if image contains ANY living being with a soul (human, face, eye, animal, bird, creature, statue of a being), shirk/idols/cross/occult symbol, or mockery of religion. Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
+            },
+            { inlineData: { mimeType, data: b64 } },
+          ],
+        },
+      ],
+      { temperature: 0.1, maxOutputTokens: 200 }
+    );
+    const parsedAudit = JSON.parse(audit.text.replace(/```json\n?|\n?```/g, '').trim());
+    if (parsedAudit?.safe === false) {
+      throw new Error(
+        `⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${parsedAudit.reason || 'ذوات أرواح أو رموز غير مسموح بها'}).`
+      );
+    }
+  } catch (auditErr: any) {
+    if (auditErr?.message?.includes('⛔')) throw auditErr;
+  }
+}
+
 export const generateNovelCover = async (params: {
   title: string;
   description: string;
@@ -516,6 +621,8 @@ export const generateNovelCover = async (params: {
     throw new Error(localReject);
   }
 
+  let craftedPromptFromBackend: string | null = null;
+
   try {
     const response = await fetch(`${API_BASE}/gemini/generate-cover`, {
       method: 'POST',
@@ -528,31 +635,86 @@ export const generateNovelCover = async (params: {
         description: params.description,
         genre: params.genre || 'drama',
         language: params.language || 'ar',
+        allowClientRender: true,
         userApiKey: customKey,
       }),
     });
 
     const parsed = await safeParseJson(response);
     if (!parsed.isHtmlOrInvalid && response.status !== 404 && response.status !== 502 && response.status !== 503) {
-      if (!parsed.ok || parsed.data?.error || !parsed.data?.imageDataUrl) {
+      if (!parsed.ok || parsed.data?.error) {
         throw new Error(parsed.data?.error || '⚠️ تعذر إنشاء الغلاف الحقيقي بالذكاء الاصطناعي.');
       }
-      const rawImage = parsed.data.imageDataUrl as string;
-      const finalImage = parsed.data?.needsTitleOverlay
-        ? await compositeBookCoverWithTitle(rawImage, params.title)
-        : rawImage;
-      return {
-        imageDataUrl: finalImage,
-        promptUsed: parsed.data.promptUsed,
-      };
+
+      // Google native image model returned a complete cover
+      if (parsed.data?.imageDataUrl) {
+        const rawImage = parsed.data.imageDataUrl as string;
+        const finalImage = parsed.data?.needsTitleOverlay
+          ? await compositeBookCoverWithTitle(rawImage, params.title)
+          : rawImage;
+        return {
+          imageDataUrl: finalImage,
+          promptUsed: parsed.data.promptUsed,
+        };
+      }
+
+      // Backend vetted prompt with Gemini & handed off client_render so each user uses their own IP
+      if (parsed.data?.mode === 'client_render' && parsed.data?.backgroundScenePrompt) {
+        craftedPromptFromBackend = parsed.data.backgroundScenePrompt as string;
+      }
     }
   } catch (err: any) {
-    if (err?.message?.includes('⛔') || err?.message?.includes('⚠️')) {
+    if (err?.message?.includes('⛔') || err?.message?.includes('⚠️') || err?.message?.includes('⏳')) {
       throw err;
     }
   }
 
-  // Direct client fallback if backend proxy isn't reachable
+  if (craftedPromptFromBackend) {
+    try {
+      const rendered = await fetchPollinationsClientImage(craftedPromptFromBackend, 0);
+      await auditGeneratedCoverWithGemini(customKey, rendered.mimeType, rendered.b64);
+      const finalImage = await compositeBookCoverWithTitle(rendered.base64Url, params.title);
+      return { imageDataUrl: finalImage, promptUsed: craftedPromptFromBackend };
+    } catch (clientErr: any) {
+      if (clientErr?.message?.includes('⛔')) throw clientErr;
+      // Fallback ONCE to backend IP if client IP is rate-limited or blocked
+      try {
+        const serverRetry = await fetch(`${API_BASE}/gemini/generate-cover`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-gemini-api-key': customKey,
+          },
+          body: JSON.stringify({
+            title: params.title,
+            description: params.description,
+            genre: params.genre || 'drama',
+            language: params.language || 'ar',
+            allowClientRender: false,
+            userApiKey: customKey,
+          }),
+        });
+        const retryParsed = await safeParseJson(serverRetry);
+        if (!retryParsed.isHtmlOrInvalid && retryParsed.ok && retryParsed.data?.imageDataUrl) {
+          const rawImage = retryParsed.data.imageDataUrl as string;
+          const finalImage = retryParsed.data?.needsTitleOverlay
+            ? await compositeBookCoverWithTitle(rawImage, params.title)
+            : rawImage;
+          return { imageDataUrl: finalImage, promptUsed: retryParsed.data.promptUsed };
+        }
+        if (retryParsed.data?.error && retryParsed.status !== 503) {
+          throw new Error(retryParsed.data.error);
+        }
+      } catch (serverErr: any) {
+        if (serverErr?.message?.includes('⛔') || serverErr?.message?.includes('⏳')) {
+          throw serverErr;
+        }
+      }
+      throw clientErr;
+    }
+  }
+
+  // Direct client fallback if backend proxy isn't reachable (static host)
   const { imageModels, imagenModels } = await discoverModelsDirect(customKey);
   const safePrompt = `Professional cinematic literary book cover artwork (vertical 3:4 portrait). Atmospheric, richly detailed inanimate scene: "${params.description}". Render the exact novel title "${params.title}" prominently and crisply. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO living creatures, NO idols, NO crosses, NO occult symbols, NO religious mockery.`;
 
@@ -608,50 +770,17 @@ export const generateNovelCover = async (params: {
   }
 
   if (generated) {
+    await auditGeneratedCoverWithGemini(customKey, generated.mimeType, generated.data);
     return {
       imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`,
       promptUsed: safePrompt,
     };
   }
 
-  // Fallback directly to AI raster image URL via canvas composite when Gemini free-tier excludes image models
   const bgPrompt = `Cinematic atmospheric painted book cover illustration matching "${params.description}", uninhabited moody landscape and architecture, completely empty of people and animals, no humans, no faces, no silhouettes, no birds, no creatures, no text, no letters`;
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(bgPrompt)}?width=768&height=1100&nologo=true&enhance=true&seed=${Date.now() % 100000}`;
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    throw new Error('⚠️ تعذر توليد الغلاف الحقيقي حالياً. يرجى المحاولة مرة أخرى.');
-  }
-  const blob = await resp.blob();
-  const base64Url = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(reader.result as string);
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-
-  // Run Gemini Vision safety audit on client fallback as well
-  try {
-    const b64 = base64Url.split(',')[1] || '';
-    const audit = await directGenerateText(customKey, [
-      {
-        role: 'user',
-        parts: [
-          {
-            text: `Strict Islamic visual safety check for a novel cover. Reject if image contains ANY living being with a soul (human, face, eye, animal, bird, creature, statue of a being), shirk/idols/cross/occult symbol, or mockery of religion. Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
-          },
-          { inlineData: { mimeType: blob.type || 'image/jpeg', data: b64 } },
-        ],
-      },
-    ], { temperature: 0.1, maxOutputTokens: 200 });
-    const parsedAudit = JSON.parse(audit.text.replace(/```json\n?|\n?```/g, '').trim());
-    if (parsedAudit?.safe === false) {
-      throw new Error(`⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${parsedAudit.reason || 'ذوات أرواح أو رموز غير مسموح بها'}).`);
-    }
-  } catch (auditErr: any) {
-    if (auditErr?.message?.includes('⛔')) throw auditErr;
-  }
-
-  const finalImage = await compositeBookCoverWithTitle(base64Url, params.title);
+  const rendered = await fetchPollinationsClientImage(bgPrompt, 0);
+  await auditGeneratedCoverWithGemini(customKey, rendered.mimeType, rendered.b64);
+  const finalImage = await compositeBookCoverWithTitle(rendered.base64Url, params.title);
   return { imageDataUrl: finalImage, promptUsed: bgPrompt };
 };
 
