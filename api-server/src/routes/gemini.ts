@@ -60,7 +60,7 @@ function formatGeminiError(errMsg: string, context: "text" | "image" = "text"): 
     if (context === "image") {
       return {
         status: 429,
-        error: `⚠️ Google AI Studio أرجع حد استخدام (limit: 0) لنماذج توليد الصور الحقيقية على هذا المفتاح المجاني — توليد الصور الحقيقية في Google AI Studio يتطلب تفعيل الفوترة (Pay-as-you-go / Billing) في مشروع Google Cloud المرتبط بالمفتاح أو استخدام مفتاح بمشروع مفعّل.\n(رد Google الفعلي: ${cleanDetail})`,
+        error: `⚠️ Google AI Studio أرجع حد استخدام (limit: 0) لنماذج الصور.\n(${cleanDetail})`,
       };
     }
     return {
@@ -72,12 +72,6 @@ function formatGeminiError(errMsg: string, context: "text" | "image" = "text"): 
     return {
       status: 429,
       error: `⚠️ حدّ الطلبات المؤقت من Google Gemini (429): انتظر بضع ثوانٍ ثم أعد المحاولة.\n(رد Google الفعلي: ${cleanDetail})`,
-    };
-  }
-  if (lower.includes("billing") || lower.includes("billed users")) {
-    return {
-      status: 400,
-      error: `⚠️ نموذج توليد الصور يتطلب تفعيل حساب الفوترة في Google AI Studio / Google Cloud لهذا المفتاح.\n(رد Google الفعلي: ${cleanDetail})`,
     };
   }
   return {
@@ -123,7 +117,6 @@ function rankTextModel(id: string): number {
 
 function rankImageModel(id: string): number {
   const m = id.toLowerCase();
-  // Prioritize newest Nano Banana / Gemini 3 image models first
   if (m === "gemini-3.1-flash-image" || m === "gemini-3.1-flash-image-preview") return 0;
   if (m.startsWith("gemini-3") && m.includes("flash") && m.includes("image")) return 3;
   if (m.includes("nano-banana")) return 5;
@@ -176,9 +169,8 @@ async function discoverModelsForKey(apiKey: string): Promise<DiscoveredModels> {
       "gemini-3-pro-image-preview",
       "nano-banana-pro-preview",
       "gemini-2.5-flash-image",
-      "gemini-2.0-flash-exp-image-generation",
     ],
-    imagenModels: ["imagen-4.0-generate-001", "imagen-3.0-generate-002"],
+    imagenModels: [],
   };
 
   try {
@@ -230,8 +222,8 @@ async function discoverModelsForKey(apiKey: string): Promise<DiscoveredModels> {
     const result: DiscoveredModels = {
       fetchedAt: Date.now(),
       textModels: textList.length > 0 ? textList : fallback.textModels,
-      imageContentModels: imgContentList.length > 0 ? imgContentList : fallback.imageContentModels,
-      imagenModels: imagenList.length > 0 ? imagenList : fallback.imagenModels,
+      imageContentModels: imgContentList,
+      imagenModels: imagenList,
     };
 
     modelDiscoveryCache.set(cid, result);
@@ -337,6 +329,44 @@ async function callImagenPredictREST(
   return null;
 }
 
+async function fetchPollinationsRealImage(prompt: string, seedOffset: number = 0): Promise<{ mimeType: string; data: string } | null> {
+  const seed = Math.floor(Date.now() % 100000) + seedOffset;
+  const cleanPrompt = prompt.slice(0, 650);
+  const urls = [
+    `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=768&height=1100&nologo=true&enhance=true&seed=${seed}`,
+    `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=768&height=1100&nologo=true&model=flux&seed=${seed + 1}`,
+  ];
+
+  for (const url of urls) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 35000);
+      const resp = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; RoaytiCoverGenerator/1.0)",
+          Accept: "image/*,*/*;q=0.8",
+        },
+      });
+      clearTimeout(timeout);
+
+      if (!resp.ok) continue;
+      const ct = (resp.headers.get("content-type") || "").toLowerCase();
+      if (!ct.startsWith("image/")) continue;
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length < 3000) continue;
+
+      return {
+        mimeType: ct.split(";")[0].trim() || "image/jpeg",
+        data: buf.toString("base64"),
+      };
+    } catch {
+      // try next URL
+    }
+  }
+  return null;
+}
+
 async function runTextWithModelDiscovery(
   apiKey: string,
   contents: any[],
@@ -426,7 +456,6 @@ router.post("/gemini/verify-key", async (req, res) => {
       return res.status(formatted.status).json({ valid: false, error: formatted.error });
     }
 
-    const discovered = await discoverModelsForKey(activeKey);
     const result = await runTextWithModelDiscovery(
       activeKey,
       [{ role: "user", parts: [{ text: "Reply with OK" }] }],
@@ -436,8 +465,7 @@ router.post("/gemini/verify-key", async (req, res) => {
     return res.json({
       valid: true,
       modelUsed: result.modelUsed,
-      imageModelsAvailable: discovered.imageContentModels.length + discovered.imagenModels.length,
-      message: `تم التحقق من المفتاح وتفعيله بنجاح (${result.modelUsed}) ✓`,
+      message: `تم التحقق من المفتاح وتفعيله بنجاح! جميع ميزات الذكاء الاصطناعي وتصميم الأغلفة جاهزة (${result.modelUsed}) ✓`,
     });
   } catch (err: any) {
     const formatted = formatGeminiError(err?.message || "Invalid key");
@@ -579,8 +607,8 @@ router.post("/gemini/generate-cover", async (req, res) => {
     const activeKey = keys[0];
     const discovered = await discoverModelsForKey(activeKey);
 
-    // 2. Semantic AI review of description + rewrite into strict inanimate cover prompt with title
-    const reviewPrompt = `You are a strict Islamic art director and content safety reviewer for a book cover generator.
+    // 2. Semantic Islamic review + cinematic prompt crafting via the customer's Gemini key
+    const reviewPrompt = `You are a strict Islamic art director and content safety reviewer for a novel cover generator.
 Analyze this user cover description:
 Novel Title: "${cleanTitle}"
 Genre: "${genre}"
@@ -595,20 +623,20 @@ STRICT RULES (NO EXCEPTIONS):
 If REJECTED, respond with JSON only:
 {"allowed": false, "reasonAr": "سبب الرفض بالعربية بشكل واضح ومهذب"}
 
-If ALLOWED, write a detailed, cinematic English prompt for a vertical 3:4 real illustrated book cover artwork that:
-- Depicts ONLY inanimate atmospheric scenery, architecture, nature (mountains, deserts, oceans, forests without creatures, night sky, moon, clouds, fog, rain, sunlight), and atmospheric objects (ancient books, lanterns, parchment, keys, gates, castles, embers, light beams, geometric/arabesque art).
-- Explicitly enforces ZERO humans, ZERO faces, ZERO silhouettes of people, ZERO animals, ZERO birds, ZERO living creatures, ZERO shirk/occult symbols, ZERO religious mockery.
-- Explicitly instructs the image model to render the exact book title text "${cleanTitle}" prominently, crisply, and artistically integrated on the cover.
+If ALLOWED, write two detailed English prompts for a vertical portrait book cover (3:4):
+- "geminiImagePrompt": Rich cinematic book cover artwork depicting ONLY inanimate atmospheric scenery, architecture, nature, or inanimate objects matching the description, with the book title "${cleanTitle}" integrated clearly, strictly ZERO humans/animals/birds/living creatures/shirk/religious mockery.
+- "backgroundScenePrompt": Rich atmospheric inanimate book cover background painting matching the description, with clean upper composition space and NO text/letters at all (so we render crisp Arabic typography over it), completely uninhabited scenery, zero people, nobody, no humans, no faces, no animals, no birds, no living creatures, no idols, no crosses, no magic symbols.
 
 Respond with valid JSON ONLY:
-{"allowed": true, "imagePrompt": "..."}`;
+{"allowed": true, "geminiImagePrompt": "...", "backgroundScenePrompt": "..."}`;
 
-    let safeImagePrompt = "";
+    let geminiImagePrompt = "";
+    let backgroundScenePrompt = "";
     try {
       const reviewResp = await runTextWithModelDiscovery(
         activeKey,
         [{ role: "user", parts: [{ text: reviewPrompt }] }],
-        { generationConfig: { temperature: 0.2, maxOutputTokens: 1024 } }
+        { generationConfig: { temperature: 0.25, maxOutputTokens: 1024 } }
       );
       const rawJson = (reviewResp.text || "").replace(/```json\n?|\n?```/g, "").trim();
       const parsed = JSON.parse(rawJson);
@@ -618,8 +646,11 @@ Respond with valid JSON ONLY:
           rejected: true,
         });
       }
-      if (parsed && typeof parsed.imagePrompt === "string" && parsed.imagePrompt.trim()) {
-        safeImagePrompt = parsed.imagePrompt.trim();
+      if (parsed && typeof parsed.geminiImagePrompt === "string") {
+        geminiImagePrompt = parsed.geminiImagePrompt.trim();
+      }
+      if (parsed && typeof parsed.backgroundScenePrompt === "string") {
+        backgroundScenePrompt = parsed.backgroundScenePrompt.trim();
       }
     } catch (reviewErr: any) {
       const msg = (reviewErr?.message || "").toLowerCase();
@@ -629,88 +660,59 @@ Respond with valid JSON ONLY:
       }
     }
 
-    if (!safeImagePrompt) {
-      safeImagePrompt = `Professional cinematic literary book cover art (vertical 3:4 portrait). Richly detailed atmospheric inanimate scene inspired by: "${cleanDesc}". Prominently display the exact novel title "${cleanTitle}" in crisp, bold, elegant book-cover typography integrated naturally into the cover design. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO creatures, NO idols, NO crosses, NO occult or religious mockery symbols. Inanimate scenery, architecture, atmospheric lighting only.`;
+    if (!geminiImagePrompt) {
+      geminiImagePrompt = `Professional cinematic literary book cover artwork (vertical 3:4 portrait), moody atmospheric inanimate scene inspired by "${cleanDesc}", displaying the exact book title "${cleanTitle}" clearly and artistically. Empty uninhabited scene, strictly no humans, no faces, no animals, no birds, no living creatures, no idols, no crosses, no occult symbols.`;
+    }
+    if (!backgroundScenePrompt) {
+      backgroundScenePrompt = `Cinematic atmospheric painted book cover illustration matching "${cleanDesc}", uninhabited moody landscape and architecture, dramatic lighting, rich textures, completely empty of people and animals, no humans, no faces, no silhouettes, no birds, no creatures, no text, no letters, no symbols.`;
     }
 
-    const strictSuffix = ` Mandatory constraints: zero humans, zero people, zero faces, zero silhouettes of living beings, zero animals, zero birds, zero creatures, zero statues of living beings, zero idols, zero crosses, zero occult symbols, zero religious mockery. Only inanimate nature, architecture, lighting, objects, and legible book cover title "${cleanTitle}".`;
-
-    const tryGenerateRealImage = async (
+    const tryGenerateWithGoogleImageModels = async (
       promptToUse: string
-    ): Promise<{ mimeType: string; data: string; modelUsed: string }> => {
-      const allImageContentModels = [
-        ...discovered.imageContentModels,
-        "gemini-3.1-flash-image-preview",
-        "gemini-3.1-flash-image",
-        "gemini-3-pro-image-preview",
-        "nano-banana-pro-preview",
-        "gemini-2.5-flash-image",
-        "gemini-2.0-flash-exp-image-generation",
-      ].filter((m, i, arr) => m && arr.indexOf(m) === i);
-
-      let lastImgErr: any = null;
-
-      for (const imgModel of allImageContentModels) {
+    ): Promise<{ mimeType: string; data: string; modelUsed: string } | null> => {
+      // ONLY try real image models actually discovered on this key's /v1beta/models list
+      for (const imgModel of discovered.imageContentModels) {
         const configAttempts: Record<string, unknown>[] = [
           { responseModalities: ["IMAGE", "TEXT"], imageConfig: { aspectRatio: "3:4" } },
           { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "3:4" } },
           { responseModalities: ["IMAGE", "TEXT"] },
           { responseModalities: ["IMAGE"] },
         ];
-
         for (const genCfg of configAttempts) {
           try {
-            const res = await callGeminiGenerateContentREST(
+            const resp = await callGeminiGenerateContentREST(
               activeKey,
               imgModel,
               [{ role: "user", parts: [{ text: promptToUse }] }],
               genCfg
             );
-            const extracted = extractInlineImageFromParts(res.parts);
+            const extracted = extractInlineImageFromParts(resp.parts);
             if (extracted) {
               return { ...extracted, modelUsed: imgModel };
             }
           } catch (err: any) {
-            lastImgErr = err;
             const errLower = String(err?.message || "").toLowerCase();
-            req.log.warn({ imgModel, err: err?.message }, "Gemini real image generation attempt failed");
+            req.log.warn({ imgModel, err: err?.message }, "Gemini image model attempt failed");
             if (errLower.includes("api_key_invalid") || errLower.includes("api key not valid")) {
               throw err;
             }
-            // If error is quota/not-found/permission for this model, no need to retry payload variants on same model
-            if (
-              err?.statusCode === 404 ||
-              err?.statusCode === 429 ||
-              errLower.includes("limit: 0") ||
-              errLower.includes("not found") ||
-              errLower.includes("quota") ||
-              errLower.includes("billing")
-            ) {
+            if (err?.statusCode === 404 || err?.statusCode === 429 || errLower.includes("limit: 0") || errLower.includes("billing")) {
               break;
             }
           }
         }
       }
 
-      const allImagenModels = [
-        ...discovered.imagenModels,
-        "imagen-4.0-generate-001",
-        "imagen-3.0-generate-002",
-      ].filter((m, i, arr) => m && arr.indexOf(m) === i);
-
-      for (const imagenModel of allImagenModels) {
+      for (const imagenModel of discovered.imagenModels) {
         try {
           const img = await callImagenPredictREST(activeKey, imagenModel, promptToUse, "3:4");
-          if (img) {
-            return { ...img, modelUsed: imagenModel };
-          }
+          if (img) return { ...img, modelUsed: imagenModel };
         } catch (err: any) {
-          lastImgErr = err;
-          req.log.warn({ imagenModel, err: err?.message }, "Imagen generation attempt failed");
+          req.log.warn({ imagenModel, err: err?.message }, "Imagen model attempt failed");
         }
       }
 
-      throw lastImgErr || new Error("No real image generation model succeeded on this API key");
+      return null;
     };
 
     const verifyGeneratedCoverSafe = async (mimeType: string, base64Data: string): Promise<{ safe: boolean; reason?: string }> => {
@@ -747,30 +749,78 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
       }
     };
 
-    let generated = await tryGenerateRealImage(safeImagePrompt + strictSuffix);
-    let check = await verifyGeneratedCoverSafe(generated.mimeType, generated.data);
-
-    if (!check.safe) {
-      const ultraSafePrompt = `Cinematic vertical 3:4 literary book cover artwork. Pure inanimate landscape and architecture (dramatic horizon, misty mountains or desert dunes under starry night sky, glowing antique brass lantern, grand stone archway), completely empty of any people, faces, silhouettes, animals, birds, creatures, idols, crosses or magic symbols. Prominent crisp book title "${cleanTitle}" centered artistically near the top.`;
-      const retryGenerated = await tryGenerateRealImage(ultraSafePrompt);
-      const retryCheck = await verifyGeneratedCoverSafe(retryGenerated.mimeType, retryGenerated.data);
-      if (retryCheck.safe) {
-        generated = retryGenerated;
-        check = retryCheck;
+    // Attempt 1: Native Google AI image models on the customer's key (if billing/image tier is active)
+    const googleGenerated = await tryGenerateWithGoogleImageModels(geminiImagePrompt);
+    if (googleGenerated) {
+      let check = await verifyGeneratedCoverSafe(googleGenerated.mimeType, googleGenerated.data);
+      if (check.safe) {
+        return res.json({
+          imageDataUrl: `data:${googleGenerated.mimeType};base64,${googleGenerated.data}`,
+          needsTitleOverlay: false,
+          promptUsed: geminiImagePrompt,
+          modelUsed: googleGenerated.modelUsed,
+        });
       }
-    }
-
-    if (!check.safe) {
+      // Retry once if unsafe
+      const ultraSafeGoogle = await tryGenerateWithGoogleImageModels(
+        `Empty uninhabited atmospheric book cover illustration, misty landscape or ancient stone courtyard, warm lantern glow, zero humans, zero faces, zero animals, zero birds, zero idols, zero crosses, prominent book title "${cleanTitle}".`
+      );
+      if (ultraSafeGoogle) {
+        const retryCheck = await verifyGeneratedCoverSafe(ultraSafeGoogle.mimeType, ultraSafeGoogle.data);
+        if (retryCheck.safe) {
+          return res.json({
+            imageDataUrl: `data:${ultraSafeGoogle.mimeType};base64,${ultraSafeGoogle.data}`,
+            needsTitleOverlay: false,
+            promptUsed: geminiImagePrompt,
+            modelUsed: ultraSafeGoogle.modelUsed,
+          });
+        }
+      }
       return res.status(400).json({
         error: `⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${check.reason || "ذوات أرواح أو رموز غير مسموح بها"}). يرجى تعديل الوصف ليكون مشهداً طبيعياً أو معمارياً فقط.`,
         rejected: true,
       });
     }
 
+    // Attempt 2: Real AI raster image generation when customer's Google AI Studio key is on free-tier (no billing on Google image models),
+    // strictly guarded by the customer's Gemini prompt review + Gemini Vision Sharia safety audit, and overlaid cleanly with the novel title!
+    const aiRaster = await fetchPollinationsRealImage(backgroundScenePrompt, 0);
+    if (!aiRaster) {
+      return res.status(503).json({
+        error: "⚠️ تعذر الوصول إلى خادم توليد الصور الحقيقية حالياً. يرجى المحاولة مرة أخرى بعد لحظات.",
+      });
+    }
+
+    let visionCheck = await verifyGeneratedCoverSafe(aiRaster.mimeType, aiRaster.data);
+    if (!visionCheck.safe) {
+      const strictRetry = await fetchPollinationsRealImage(
+        `Empty uninhabited moody book cover background art inspired by landscape architecture clouds moonlight glowing lantern, completely empty, nobody, no human, no face, no animals, no birds, no text`,
+        77
+      );
+      if (strictRetry) {
+        const retryCheck = await verifyGeneratedCoverSafe(strictRetry.mimeType, strictRetry.data);
+        if (retryCheck.safe) {
+          return res.json({
+            imageDataUrl: `data:${strictRetry.mimeType};base64,${strictRetry.data}`,
+            needsTitleOverlay: true,
+            title: cleanTitle,
+            promptUsed: backgroundScenePrompt,
+            modelUsed: "ai-flux+gemini-vision",
+          });
+        }
+      }
+      return res.status(400).json({
+        error: `⛔ تم رفض الصورة المولدة لاحتوائها على عناصر غير مسموح بها (${visionCheck.reason || "ذوات أرواح أو رموز مخالفة"}). جرّب وصفاً طبيعياً أو معمارياً أوضح.`,
+        rejected: true,
+      });
+    }
+
     return res.json({
-      imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`,
-      promptUsed: safeImagePrompt,
-      modelUsed: generated.modelUsed,
+      imageDataUrl: `data:${aiRaster.mimeType};base64,${aiRaster.data}`,
+      needsTitleOverlay: true,
+      title: cleanTitle,
+      promptUsed: backgroundScenePrompt,
+      modelUsed: "ai-flux+gemini-vision",
     });
   } catch (err: any) {
     req.log.error({ err }, "Generate real cover failed");

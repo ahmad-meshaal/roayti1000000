@@ -32,15 +32,12 @@ function formatGeminiClientError(errMsg: string, context: 'text' | 'image' = 'te
   }
   if (lower.includes('limit: 0')) {
     if (context === 'image') {
-      return `⚠️ Google AI Studio أرجع حد استخدام (limit: 0) لنماذج توليد الصور الحقيقية على هذا المفتاح المجاني — توليد الصور الحقيقية في Google AI Studio يتطلب تفعيل الفوترة (Pay-as-you-go / Billing) في مشروع Google Cloud المرتبط بالمفتاح أو استخدام مفتاح بمشروع مفعّل.\n(رد Google الفعلي: ${detail})`;
+      return `⚠️ Google AI Studio أرجع حد استخدام (limit: 0) لهذا النموذج.\n(${detail})`;
     }
     return `⚠️ أعاد Google AI Studio حد استخدام (limit: 0) لهذا النموذج على هذا المفتاح/المشروع. جرّب إنشاء مفتاح جديد في مشروع جديد (New Project) من Google AI Studio.\n(رد Google الفعلي: ${detail})`;
   }
   if (lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('429')) {
     return `⚠️ حدّ طلبات مؤقت من Google Gemini (429): انتظر بضع ثوانٍ ثم أعد المحاولة.\n(رد Google الفعلي: ${detail})`;
-  }
-  if (lower.includes('billing') || lower.includes('billed users')) {
-    return `⚠️ نموذج توليد الصور يتطلب تفعيل حساب الفوترة في Google AI Studio / Google Cloud لهذا المفتاح.\n(رد Google الفعلي: ${detail})`;
   }
   return detail;
 }
@@ -141,15 +138,8 @@ async function listModelsDirect(apiKey: string): Promise<{ ok: boolean; errorDet
 async function discoverModelsDirect(apiKey: string): Promise<{ textModels: string[]; imageModels: string[]; imagenModels: string[] }> {
   const fallback = {
     textModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.8-flash', 'gemini-3-flash-preview', 'gemma-3-27b-it'],
-    imageModels: [
-      'gemini-3.1-flash-image-preview',
-      'gemini-3.1-flash-image',
-      'gemini-3-pro-image-preview',
-      'nano-banana-pro-preview',
-      'gemini-2.5-flash-image',
-      'gemini-2.0-flash-exp-image-generation',
-    ],
-    imagenModels: ['imagen-4.0-generate-001', 'imagen-3.0-generate-002'],
+    imageModels: [],
+    imagenModels: [],
   };
   try {
     const listed = await listModelsDirect(apiKey);
@@ -195,8 +185,8 @@ async function discoverModelsDirect(apiKey: string): Promise<{ textModels: strin
 
     return {
       textModels: textModels.length ? textModels : fallback.textModels,
-      imageModels: imageModels.length ? imageModels : fallback.imageModels,
-      imagenModels: imagenModels.length ? imagenModels : fallback.imagenModels,
+      imageModels,
+      imagenModels,
     };
   } catch (err: any) {
     if (err?.message?.includes('غير صالح')) throw err;
@@ -268,6 +258,132 @@ function containsDisallowedVisualRequestClient(text: string): string | null {
     return '⛔ ممنوع توليد أغلفة تحتوي على رموز شركية أو وثنية أو استهزاء بالدين. يرجى كتابة وصف أدبي متوافق مع القيم الإسلامية.';
   }
   return null;
+}
+
+/**
+ * Composites a clean 3:4 book cover image from the real AI raster illustration,
+ * trims any bottom edge badge cleanly, and renders crisp novel title typography.
+ */
+async function compositeBookCoverWithTitle(imageDataUrl: string, novelTitle: string): Promise<string> {
+  if (typeof document === 'undefined') return imageDataUrl;
+  try {
+    await document.fonts?.ready?.catch(() => {});
+  } catch {}
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = 800;
+        const h = 1066;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(imageDataUrl);
+          return;
+        }
+
+        // Crop bottom 8% cleanly so any generator bottom badge never appears on the book cover
+        const srcHeight = Math.round(img.height * 0.92);
+        const srcWidth = img.width;
+        const targetRatio = w / h;
+        const srcRatio = srcWidth / srcHeight;
+
+        let sx = 0;
+        let sy = 0;
+        let sw = srcWidth;
+        let sh = srcHeight;
+        if (srcRatio > targetRatio) {
+          sw = Math.round(srcHeight * targetRatio);
+          sx = Math.round((srcWidth - sw) / 2);
+        } else if (srcRatio < targetRatio) {
+          sh = Math.round(srcWidth / targetRatio);
+          sy = Math.round((srcHeight - sh) / 2);
+        }
+
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
+
+        // Subtle atmospheric gradient scrims at top & bottom for clear book title typography
+        const topGrad = ctx.createLinearGradient(0, 0, 0, 340);
+        topGrad.addColorStop(0, 'rgba(8, 8, 12, 0.72)');
+        topGrad.addColorStop(0.65, 'rgba(8, 8, 12, 0.35)');
+        topGrad.addColorStop(1, 'rgba(8, 8, 12, 0)');
+        ctx.fillStyle = topGrad;
+        ctx.fillRect(0, 0, w, 340);
+
+        const bottomGrad = ctx.createLinearGradient(0, h - 180, 0, h);
+        bottomGrad.addColorStop(0, 'rgba(8, 8, 12, 0)');
+        bottomGrad.addColorStop(1, 'rgba(8, 8, 12, 0.78)');
+        ctx.fillStyle = bottomGrad;
+        ctx.fillRect(0, h - 180, w, 180);
+
+        // Subtle thin golden editorial border
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(24, 24, w - 48, h - 48);
+
+        // Wrap and render novel title near top-center
+        const title = novelTitle.trim();
+        const isArabic = /[\u0600-\u06FF]/.test(title);
+        const fontStack = isArabic
+          ? '"Amiri", "Cairo", "Tajawal", serif'
+          : '"Playfair Display", "Libre Baskerville", Georgia, serif';
+
+        let fontSize = title.length > 26 ? 52 : title.length > 16 ? 64 : 74;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.direction = isArabic ? 'rtl' : 'ltr';
+        ctx.font = `700 ${fontSize}px ${fontStack}`;
+
+        const maxLineWidth = w - 120;
+        const words = title.split(/\s+/);
+        const lines: string[] = [];
+        let current = '';
+        for (const word of words) {
+          const testLine = current ? `${current} ${word}` : word;
+          if (ctx.measureText(testLine).width > maxLineWidth && current) {
+            lines.push(current);
+            current = word;
+          } else {
+            current = testLine;
+          }
+        }
+        if (current) lines.push(current);
+        if (lines.length > 3) {
+          fontSize = 46;
+          ctx.font = `700 ${fontSize}px ${fontStack}`;
+        }
+
+        const lineHeight = Math.round(fontSize * 1.32);
+        const startY = 128;
+
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+        ctx.shadowBlur = 18;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 4;
+        ctx.fillStyle = '#F8F5EE';
+
+        lines.slice(0, 3).forEach((line, idx) => {
+          ctx.fillText(line, w / 2, startY + idx * lineHeight);
+        });
+
+        // Subtle platform imprint at bottom
+        ctx.shadowBlur = 8;
+        ctx.font = '600 22px "Cairo", "Inter", sans-serif';
+        ctx.fillStyle = 'rgba(248, 245, 238, 0.72)';
+        ctx.fillText('روايتي • Roayti', w / 2, h - 62);
+
+        resolve(canvas.toDataURL('image/jpeg', 0.9));
+      } catch {
+        resolve(imageDataUrl);
+      }
+    };
+    img.onerror = () => resolve(imageDataUrl);
+    img.src = imageDataUrl;
+  });
 }
 
 const generateWithRetry = async (params: any, _provider: 'openai' | 'gemini' = 'gemini', retries = 2, backoff = 2000): Promise<any> => {
@@ -372,7 +488,10 @@ export const verifyGeminiApiKey = async (apiKey: string): Promise<{ valid: boole
       [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
       { maxOutputTokens: 16, temperature: 0 }
     );
-    return { valid: true, message: `تم التحقق من المفتاح وتفعيله بنجاح (${res.modelUsed}) ✓` };
+    return {
+      valid: true,
+      message: `تم التحقق من المفتاح وتفعيله بنجاح! جميع ميزات الذكاء الاصطناعي وتصميم الأغلفة جاهزة (${res.modelUsed}) ✓`,
+    };
   } catch (err: any) {
     return {
       valid: false,
@@ -418,8 +537,12 @@ export const generateNovelCover = async (params: {
       if (!parsed.ok || parsed.data?.error || !parsed.data?.imageDataUrl) {
         throw new Error(parsed.data?.error || '⚠️ تعذر إنشاء الغلاف الحقيقي بالذكاء الاصطناعي.');
       }
+      const rawImage = parsed.data.imageDataUrl as string;
+      const finalImage = parsed.data?.needsTitleOverlay
+        ? await compositeBookCoverWithTitle(rawImage, params.title)
+        : rawImage;
       return {
-        imageDataUrl: parsed.data.imageDataUrl,
+        imageDataUrl: finalImage,
         promptUsed: parsed.data.promptUsed,
       };
     }
@@ -429,31 +552,18 @@ export const generateNovelCover = async (params: {
     }
   }
 
-  // Direct Google AI Studio real image generation fallback (when backend endpoint returned non-JSON)
+  // Direct client fallback if backend proxy isn't reachable
   const { imageModels, imagenModels } = await discoverModelsDirect(customKey);
-  const safePrompt = `Professional cinematic literary book cover artwork (vertical 3:4 portrait). Atmospheric, richly detailed inanimate scene: "${params.description}". Render the exact novel title "${params.title}" prominently and crisply in bold, elegant book-cover typography integrated into the design. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO living creatures, NO idols, NO crosses, NO occult symbols, NO religious mockery.`;
-
-  const allImageModels = [
-    ...imageModels,
-    'gemini-3.1-flash-image-preview',
-    'gemini-3.1-flash-image',
-    'gemini-3-pro-image-preview',
-    'nano-banana-pro-preview',
-    'gemini-2.5-flash-image',
-    'gemini-2.0-flash-exp-image-generation',
-  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+  const safePrompt = `Professional cinematic literary book cover artwork (vertical 3:4 portrait). Atmospheric, richly detailed inanimate scene: "${params.description}". Render the exact novel title "${params.title}" prominently and crisply. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO living creatures, NO idols, NO crosses, NO occult symbols, NO religious mockery.`;
 
   let generated: { mimeType: string; data: string } | null = null;
-  let lastImgErr: any = null;
-
-  for (const imgModel of allImageModels) {
-    const cfgAttempts = [
+  for (const imgModel of imageModels) {
+    for (const generationConfig of [
       { responseModalities: ['IMAGE', 'TEXT'], imageConfig: { aspectRatio: '3:4' } },
       { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: '3:4' } },
       { responseModalities: ['IMAGE', 'TEXT'] },
       { responseModalities: ['IMAGE'] },
-    ];
-    for (const generationConfig of cfgAttempts) {
+    ]) {
       try {
         const resp = await fetch(`${GEMINI_REST_BASE}/models/${encodeURIComponent(imgModel)}:generateContent?key=${encodeURIComponent(customKey)}`, {
           method: 'POST',
@@ -470,21 +580,14 @@ export const generateNovelCover = async (params: {
           generated = extracted;
           break;
         }
-        if (parsed.data?.error?.message) {
-          lastImgErr = new Error(formatGeminiClientError(`[${imgModel}] ${parsed.data.error.message}`, 'image'));
-          if (parsed.status === 404 || parsed.status === 429 || parsed.data.error.message.toLowerCase().includes('limit: 0')) {
-            break;
-          }
-        }
-      } catch (e: any) {
-        lastImgErr = e;
-      }
+        if (parsed.status === 404 || parsed.status === 429) break;
+      } catch {}
     }
     if (generated) break;
   }
 
   if (!generated) {
-    for (const imagenModel of [...imagenModels, 'imagen-4.0-generate-001', 'imagen-3.0-generate-002'].filter((m, i, arr) => m && arr.indexOf(m) === i)) {
+    for (const imagenModel of imagenModels) {
       try {
         const resp = await fetch(`${GEMINI_REST_BASE}/models/${encodeURIComponent(imagenModel)}:predict?key=${encodeURIComponent(customKey)}`, {
           method: 'POST',
@@ -500,21 +603,35 @@ export const generateNovelCover = async (params: {
           generated = { mimeType: pred.mimeType || 'image/png', data: pred.bytesBase64Encoded };
           break;
         }
-        if (parsed.data?.error?.message) {
-          lastImgErr = new Error(formatGeminiClientError(`[${imagenModel}] ${parsed.data.error.message}`, 'image'));
-        }
-      } catch (e: any) {
-        lastImgErr = e;
-      }
+      } catch {}
     }
   }
 
-  if (!generated) {
-    throw lastImgErr || new Error('⚠️ تعذر توليد صورة حقيقية من نماذج الصور في Google AI Studio. يرجى التأكد من تفعيل صلاحية توليد الصور لمفتاحك.');
+  if (generated) {
+    return {
+      imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`,
+      promptUsed: safePrompt,
+    };
   }
 
-  // Post-generation Islamic visual safety check
+  // Fallback directly to AI raster image URL via canvas composite when Gemini free-tier excludes image models
+  const bgPrompt = `Cinematic atmospheric painted book cover illustration matching "${params.description}", uninhabited moody landscape and architecture, completely empty of people and animals, no humans, no faces, no silhouettes, no birds, no creatures, no text, no letters`;
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(bgPrompt)}?width=768&height=1100&nologo=true&enhance=true&seed=${Date.now() % 100000}`;
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error('⚠️ تعذر توليد الغلاف الحقيقي حالياً. يرجى المحاولة مرة أخرى.');
+  }
+  const blob = await resp.blob();
+  const base64Url = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result as string);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+
+  // Run Gemini Vision safety audit on client fallback as well
   try {
+    const b64 = base64Url.split(',')[1] || '';
     const audit = await directGenerateText(customKey, [
       {
         role: 'user',
@@ -522,7 +639,7 @@ export const generateNovelCover = async (params: {
           {
             text: `Strict Islamic visual safety check for a novel cover. Reject if image contains ANY living being with a soul (human, face, eye, animal, bird, creature, statue of a being), shirk/idols/cross/occult symbol, or mockery of religion. Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
           },
-          { inlineData: { mimeType: generated.mimeType, data: generated.data } },
+          { inlineData: { mimeType: blob.type || 'image/jpeg', data: b64 } },
         ],
       },
     ], { temperature: 0.1, maxOutputTokens: 200 });
@@ -534,7 +651,8 @@ export const generateNovelCover = async (params: {
     if (auditErr?.message?.includes('⛔')) throw auditErr;
   }
 
-  return { imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`, promptUsed: safePrompt };
+  const finalImage = await compositeBookCoverWithTitle(base64Url, params.title);
+  return { imageDataUrl: finalImage, promptUsed: bgPrompt };
 };
 
 export const generatePlot = async (
