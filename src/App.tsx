@@ -3558,7 +3558,10 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, effectiveEmail, onNove
         novel.language || 'ar'
       );
       if (summary) {
-        await api.updateNovel(novel.id, { summary });
+        const updatedNovel = await api.updateNovel(novel.id, { summary });
+        if (onNovelUpdate) {
+          onNovelUpdate({ ...novel, ...(updatedNovel || {}), summary });
+        }
         showToast(t('summary_generated_success', 'تم توليد الملخص بنجاح!'), 'success');
       }
     } catch (e) {

@@ -943,7 +943,7 @@ function extractRawGoogleError(errMsg) {
   }
   return errMsg;
 }
-function formatGeminiError(errMsg) {
+function formatGeminiError(errMsg, context = "text") {
   const cleanDetail = extractRawGoogleError(errMsg);
   const lower = cleanDetail.toLowerCase();
   if (lower.includes("api_key_invalid") || lower.includes("api key not valid") || lower.includes("invalid api key")) {
@@ -954,9 +954,16 @@ function formatGeminiError(errMsg) {
     };
   }
   if (lower.includes("limit: 0")) {
+    if (context === "image") {
+      return {
+        status: 429,
+        error: `\u26A0\uFE0F Google AI Studio \u0623\u0631\u062C\u0639 \u062D\u062F \u0627\u0633\u062A\u062E\u062F\u0627\u0645 (limit: 0) \u0644\u0646\u0645\u0627\u0630\u062C \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0635\u0648\u0631 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0645\u062C\u0627\u0646\u064A \u2014 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0635\u0648\u0631 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629 \u0641\u064A Google AI Studio \u064A\u062A\u0637\u0644\u0628 \u062A\u0641\u0639\u064A\u0644 \u0627\u0644\u0641\u0648\u062A\u0631\u0629 (Pay-as-you-go / Billing) \u0641\u064A \u0645\u0634\u0631\u0648\u0639 Google Cloud \u0627\u0644\u0645\u0631\u062A\u0628\u0637 \u0628\u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0623\u0648 \u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0645\u0641\u062A\u0627\u062D \u0628\u0645\u0634\u0631\u0648\u0639 \u0645\u0641\u0639\u0651\u0644.
+(\u0631\u062F Google \u0627\u0644\u0641\u0639\u0644\u064A: ${cleanDetail})`
+      };
+    }
     return {
       status: 429,
-      error: `\u26A0\uFE0F Google AI Studio \u0623\u0639\u0627\u062F \u062D\u062F \u0627\u0633\u062A\u062E\u062F\u0627\u0645 (limit: 0) \u0644\u0647\u0630\u0627 \u0627\u0644\u0646\u0645\u0648\u0630\u062C \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u0645\u0641\u062A\u0627\u062D/\u0627\u0644\u0645\u0634\u0631\u0648\u0639 \u2014 \u0647\u0630\u0627 \u0644\u0627 \u064A\u0639\u0646\u064A \u0623\u0646\u0643 \u0627\u0633\u062A\u0647\u0644\u0643\u062A \u062D\u0635\u062A\u0643\u060C \u0628\u0644 \u0623\u0646 \u0647\u0630\u0627 \u0627\u0644\u0646\u0645\u0648\u0630\u062C \u063A\u064A\u0631 \u0645\u0641\u0639\u0651\u0644 \u0645\u062C\u0627\u0646\u0627\u064B \u0644\u0647\u0630\u0627 \u0627\u0644\u0645\u0634\u0631\u0648\u0639 \u0623\u0648 \u0627\u0644\u0645\u0646\u0637\u0642\u0629 \u0641\u064A Google Cloud. \u062C\u0631\u0651\u0628 \u0625\u0646\u0634\u0627\u0621 \u0645\u0641\u062A\u0627\u062D \u062C\u062F\u064A\u062F \u0641\u064A \u0645\u0634\u0631\u0648\u0639 \u062C\u062F\u064A\u062F (New Project) \u0645\u0646 Google AI Studio.
+      error: `\u26A0\uFE0F Google AI Studio \u0623\u0639\u0627\u062F \u062D\u062F \u0627\u0633\u062A\u062E\u062F\u0627\u0645 (limit: 0) \u0644\u0647\u0630\u0627 \u0627\u0644\u0646\u0645\u0648\u0630\u062C \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u0645\u0641\u062A\u0627\u062D/\u0627\u0644\u0645\u0634\u0631\u0648\u0639. \u062C\u0631\u0651\u0628 \u0625\u0646\u0634\u0627\u0621 \u0645\u0641\u062A\u0627\u062D \u062C\u062F\u064A\u062F \u0641\u064A \u0645\u0634\u0631\u0648\u0639 \u062C\u062F\u064A\u062F (New Project) \u0645\u0646 Google AI Studio.
 (\u0631\u062F Google \u0627\u0644\u0641\u0639\u0644\u064A: ${cleanDetail})`
     };
   }
@@ -967,6 +974,13 @@ function formatGeminiError(errMsg) {
 (\u0631\u062F Google \u0627\u0644\u0641\u0639\u0644\u064A: ${cleanDetail})`
     };
   }
+  if (lower.includes("billing") || lower.includes("billed users")) {
+    return {
+      status: 400,
+      error: `\u26A0\uFE0F \u0646\u0645\u0648\u0630\u062C \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0635\u0648\u0631 \u064A\u062A\u0637\u0644\u0628 \u062A\u0641\u0639\u064A\u0644 \u062D\u0633\u0627\u0628 \u0627\u0644\u0641\u0648\u062A\u0631\u0629 \u0641\u064A Google AI Studio / Google Cloud \u0644\u0647\u0630\u0627 \u0627\u0644\u0645\u0641\u062A\u0627\u062D.
+(\u0631\u062F Google \u0627\u0644\u0641\u0639\u0644\u064A: ${cleanDetail})`
+    };
+  }
   return {
     status: 500,
     error: `\u26A0\uFE0F \u062A\u0639\u0630\u0631 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u0637\u0644\u0628 \u0639\u0628\u0631 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A: ${cleanDetail}`
@@ -974,6 +988,19 @@ function formatGeminiError(errMsg) {
 }
 function stripModelPrefix(name) {
   return name.replace(/^models\//, "").trim();
+}
+function extractInlineImageFromParts(parts) {
+  if (!Array.isArray(parts)) return null;
+  for (const p of parts) {
+    const inline = p?.inlineData || p?.inline_data;
+    if (inline?.data && typeof inline.data === "string") {
+      return {
+        mimeType: inline.mimeType || inline.mime_type || "image/png",
+        data: inline.data
+      };
+    }
+  }
+  return null;
 }
 function rankTextModel(id) {
   const m = id.toLowerCase();
@@ -993,9 +1020,12 @@ function rankTextModel(id) {
 }
 function rankImageModel(id) {
   const m = id.toLowerCase();
-  if (m === "gemini-2.5-flash-image") return 5;
-  if (m.startsWith("gemini-3") && m.includes("flash") && m.includes("image")) return 10;
-  if (m.startsWith("gemini-3") && m.includes("image")) return 15;
+  if (m === "gemini-3.1-flash-image" || m === "gemini-3.1-flash-image-preview") return 0;
+  if (m.startsWith("gemini-3") && m.includes("flash") && m.includes("image")) return 3;
+  if (m.includes("nano-banana")) return 5;
+  if (m.startsWith("gemini-3") && m.includes("image")) return 8;
+  if (m === "gemini-2.5-flash-image") return 12;
+  if (m.includes("flash") && m.includes("image")) return 16;
   if (m.includes("image")) return 25;
   if (m.startsWith("imagen-4")) return 35;
   if (m.startsWith("imagen-3")) return 40;
@@ -1033,8 +1063,15 @@ async function discoverModelsForKey(apiKey) {
   const fallback = {
     fetchedAt: Date.now(),
     textModels: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-3-flash-preview", "gemma-3-27b-it"],
-    imageContentModels: ["gemini-2.5-flash-image", "gemini-3.1-flash-image-preview", "gemini-2.0-flash-exp-image-generation"],
-    imagenModels: ["imagen-3.0-generate-002", "imagen-4.0-generate-001"]
+    imageContentModels: [
+      "gemini-3.1-flash-image-preview",
+      "gemini-3.1-flash-image",
+      "gemini-3-pro-image-preview",
+      "nano-banana-pro-preview",
+      "gemini-2.5-flash-image",
+      "gemini-2.0-flash-exp-image-generation"
+    ],
+    imagenModels: ["imagen-4.0-generate-001", "imagen-3.0-generate-002"]
   };
   try {
     const listed = await fetchGoogleModelsList(apiKey);
@@ -1135,7 +1172,10 @@ async function callImagenPredictREST(apiKey, modelId, prompt, aspectRatio = "3:4
     throw new Error(`HTTP ${resp.status}: ${rawText.slice(0, 200)}`);
   }
   if (!resp.ok || json?.error) {
-    throw new Error(json?.error?.message || `Imagen HTTP ${resp.status}`);
+    const errDetail = json?.error?.message || `Imagen HTTP ${resp.status}`;
+    const err = new Error(`[${cleanId}] ${errDetail}`);
+    err.statusCode = resp.status;
+    throw err;
   }
   const pred = Array.isArray(json?.predictions) ? json.predictions[0] : null;
   if (pred?.bytesBase64Encoded) {
@@ -1195,13 +1235,6 @@ function containsDisallowedVisualRequest(text2) {
   }
   return null;
 }
-function sanitizeSvgArtwork(rawSvg) {
-  const match = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
-  if (!match) return null;
-  let svg = match[0];
-  svg = svg.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "").replace(/<image[^>]*>/gi, "").replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, "").replace(/javascript:/gi, "");
-  return svg;
-}
 router2.post("/gemini/verify-key", async (req, res) => {
   try {
     const bodyKey = req.body?.apiKey || "";
@@ -1217,21 +1250,18 @@ router2.post("/gemini/verify-key", async (req, res) => {
       const formatted = formatGeminiError(listed.errorDetail || `HTTP ${listed.status}`);
       return res.status(formatted.status).json({ valid: false, error: formatted.error });
     }
-    try {
-      const result = await runTextWithModelDiscovery(
-        activeKey,
-        [{ role: "user", parts: [{ text: "Reply with OK" }] }],
-        { generationConfig: { maxOutputTokens: 16, temperature: 0 } }
-      );
-      return res.json({
-        valid: true,
-        modelUsed: result.modelUsed,
-        message: `\u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0628\u0646\u062C\u0627\u062D (${result.modelUsed}) \u2713`
-      });
-    } catch (genErr) {
-      const formatted = formatGeminiError(genErr?.message || "Generation check failed");
-      return res.status(formatted.status).json({ valid: false, error: formatted.error });
-    }
+    const discovered = await discoverModelsForKey(activeKey);
+    const result = await runTextWithModelDiscovery(
+      activeKey,
+      [{ role: "user", parts: [{ text: "Reply with OK" }] }],
+      { generationConfig: { maxOutputTokens: 16, temperature: 0 } }
+    );
+    return res.json({
+      valid: true,
+      modelUsed: result.modelUsed,
+      imageModelsAvailable: discovered.imageContentModels.length + discovered.imagenModels.length,
+      message: `\u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0648\u062A\u0641\u0639\u064A\u0644\u0647 \u0628\u0646\u062C\u0627\u062D (${result.modelUsed}) \u2713`
+    });
   } catch (err) {
     const formatted = formatGeminiError(err?.message || "Invalid key");
     return res.status(formatted.status).json({ valid: false, error: formatted.error });
@@ -1357,10 +1387,10 @@ STRICT RULES (NO EXCEPTIONS):
 If REJECTED, respond with JSON only:
 {"allowed": false, "reasonAr": "\u0633\u0628\u0628 \u0627\u0644\u0631\u0641\u0636 \u0628\u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0628\u0634\u0643\u0644 \u0648\u0627\u0636\u062D \u0648\u0645\u0647\u0630\u0628"}
 
-If ALLOWED, write a detailed artistic English prompt for a vertical portrait book cover (3:4) that:
+If ALLOWED, write a detailed, cinematic English prompt for a vertical 3:4 real illustrated book cover artwork that:
 - Depicts ONLY inanimate atmospheric scenery, architecture, nature (mountains, deserts, oceans, forests without creatures, night sky, moon, clouds, fog, rain, sunlight), and atmospheric objects (ancient books, lanterns, parchment, keys, gates, castles, embers, light beams, geometric/arabesque art).
 - Explicitly enforces ZERO humans, ZERO faces, ZERO silhouettes of people, ZERO animals, ZERO birds, ZERO living creatures, ZERO shirk/occult symbols, ZERO religious mockery.
-- Explicitly instructs the image model to render the exact book title text "${cleanTitle}" clearly and legibly in bold, elegant literary book-cover typography centered near the top or upper half.
+- Explicitly instructs the image model to render the exact book title text "${cleanTitle}" prominently, crisply, and artistically integrated on the cover.
 
 Respond with valid JSON ONLY:
 {"allowed": true, "imagePrompt": "..."}`;
@@ -1390,44 +1420,69 @@ Respond with valid JSON ONLY:
       }
     }
     if (!safeImagePrompt) {
-      safeImagePrompt = `Vertical portrait literary book cover design (aspect ratio 3:4). Atmospheric, moody, inanimate scene inspired by: "${cleanDesc}". Include the exact book title "${cleanTitle}" written clearly in bold, elegant high-contrast calligraphy typography on the cover. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO creatures, NO idols, NO crosses, NO occult or religious mockery symbols. Pure scenery, architecture, atmospheric lighting, and typography only.`;
+      safeImagePrompt = `Professional cinematic literary book cover art (vertical 3:4 portrait). Richly detailed atmospheric inanimate scene inspired by: "${cleanDesc}". Prominently display the exact novel title "${cleanTitle}" in crisp, bold, elegant book-cover typography integrated naturally into the cover design. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO creatures, NO idols, NO crosses, NO occult or religious mockery symbols. Inanimate scenery, architecture, atmospheric lighting only.`;
     }
-    const strictSuffix = ` Mandatory visual constraints: absolutely zero humans, zero people, zero faces, zero silhouettes of living beings, zero animals, zero birds, zero creatures, zero statues of living beings, zero idols, zero crosses, zero occult symbols, zero religious disrespect. Only inanimate nature, architecture, atmospheric lighting, inanimate objects, and clear book cover title "${cleanTitle}".`;
-    const tryGenerateCoverBytes = async (promptToUse) => {
-      for (const imgModel of discovered.imageContentModels) {
-        for (const useImageConfig of [true, false]) {
+    const strictSuffix = ` Mandatory constraints: zero humans, zero people, zero faces, zero silhouettes of living beings, zero animals, zero birds, zero creatures, zero statues of living beings, zero idols, zero crosses, zero occult symbols, zero religious mockery. Only inanimate nature, architecture, lighting, objects, and legible book cover title "${cleanTitle}".`;
+    const tryGenerateRealImage = async (promptToUse) => {
+      const allImageContentModels = [
+        ...discovered.imageContentModels,
+        "gemini-3.1-flash-image-preview",
+        "gemini-3.1-flash-image",
+        "gemini-3-pro-image-preview",
+        "nano-banana-pro-preview",
+        "gemini-2.5-flash-image",
+        "gemini-2.0-flash-exp-image-generation"
+      ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+      let lastImgErr = null;
+      for (const imgModel of allImageContentModels) {
+        const configAttempts = [
+          { responseModalities: ["IMAGE", "TEXT"], imageConfig: { aspectRatio: "3:4" } },
+          { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "3:4" } },
+          { responseModalities: ["IMAGE", "TEXT"] },
+          { responseModalities: ["IMAGE"] }
+        ];
+        for (const genCfg of configAttempts) {
           try {
-            const genCfg = useImageConfig ? { responseModalities: ["IMAGE", "TEXT"], imageConfig: { aspectRatio: "3:4" } } : { responseModalities: ["IMAGE", "TEXT"] };
             const res2 = await callGeminiGenerateContentREST(
               activeKey,
               imgModel,
               [{ role: "user", parts: [{ text: promptToUse }] }],
               genCfg
             );
-            const imagePart = res2.parts.find((p) => p?.inlineData?.data);
-            if (imagePart?.inlineData?.data) {
-              return {
-                mimeType: imagePart.inlineData.mimeType || "image/png",
-                data: imagePart.inlineData.data
-              };
+            const extracted = extractInlineImageFromParts(res2.parts);
+            if (extracted) {
+              return { ...extracted, modelUsed: imgModel };
             }
           } catch (err) {
-            req.log.warn({ imgModel, useImageConfig, err: err?.message }, "Gemini image generation attempt failed");
-            if (!String(err?.message || "").toLowerCase().includes("imageconfig")) {
+            lastImgErr = err;
+            const errLower = String(err?.message || "").toLowerCase();
+            req.log.warn({ imgModel, err: err?.message }, "Gemini real image generation attempt failed");
+            if (errLower.includes("api_key_invalid") || errLower.includes("api key not valid")) {
+              throw err;
+            }
+            if (err?.statusCode === 404 || err?.statusCode === 429 || errLower.includes("limit: 0") || errLower.includes("not found") || errLower.includes("quota") || errLower.includes("billing")) {
               break;
             }
           }
         }
       }
-      for (const imagenModel of discovered.imagenModels) {
+      const allImagenModels = [
+        ...discovered.imagenModels,
+        "imagen-4.0-generate-001",
+        "imagen-3.0-generate-002"
+      ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+      for (const imagenModel of allImagenModels) {
         try {
           const img = await callImagenPredictREST(activeKey, imagenModel, promptToUse, "3:4");
-          if (img) return img;
+          if (img) {
+            return { ...img, modelUsed: imagenModel };
+          }
         } catch (err) {
+          lastImgErr = err;
           req.log.warn({ imagenModel, err: err?.message }, "Imagen generation attempt failed");
         }
       }
-      return null;
+      throw lastImgErr || new Error("No real image generation model succeeded on this API key");
     };
     const verifyGeneratedCoverSafe = async (mimeType, base64Data) => {
       try {
@@ -1462,62 +1517,31 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
         return { safe: true };
       }
     };
-    let generated = await tryGenerateCoverBytes(safeImagePrompt + strictSuffix);
-    if (generated) {
-      let check = await verifyGeneratedCoverSafe(generated.mimeType, generated.data);
-      if (!check.safe) {
-        const ultraSafePrompt = `Minimalist atmospheric book cover artwork (3:4 portrait). Pure inanimate landscape and sky geometry (dramatic horizon, clouds, lantern light, ancient archway or desert dunes under starry night sky), completely empty of any people, faces, silhouettes, animals, birds, creatures, idols, crosses or magic symbols. Prominent elegant literary book title "${cleanTitle}" centered nicely at the top.`;
-        const retryGenerated = await tryGenerateCoverBytes(ultraSafePrompt);
-        if (retryGenerated) {
-          const retryCheck = await verifyGeneratedCoverSafe(retryGenerated.mimeType, retryGenerated.data);
-          if (retryCheck.safe) {
-            generated = retryGenerated;
-            check = retryCheck;
-          }
-        }
+    let generated = await tryGenerateRealImage(safeImagePrompt + strictSuffix);
+    let check = await verifyGeneratedCoverSafe(generated.mimeType, generated.data);
+    if (!check.safe) {
+      const ultraSafePrompt = `Cinematic vertical 3:4 literary book cover artwork. Pure inanimate landscape and architecture (dramatic horizon, misty mountains or desert dunes under starry night sky, glowing antique brass lantern, grand stone archway), completely empty of any people, faces, silhouettes, animals, birds, creatures, idols, crosses or magic symbols. Prominent crisp book title "${cleanTitle}" centered artistically near the top.`;
+      const retryGenerated = await tryGenerateRealImage(ultraSafePrompt);
+      const retryCheck = await verifyGeneratedCoverSafe(retryGenerated.mimeType, retryGenerated.data);
+      if (retryCheck.safe) {
+        generated = retryGenerated;
+        check = retryCheck;
       }
-      if (!check.safe) {
-        return res.status(400).json({
-          error: `\u26D4 \u062A\u0645 \u0631\u0641\u0636 \u0627\u0644\u063A\u0644\u0627\u0641 \u0627\u0644\u0645\u0648\u0644\u062F \u0644\u0623\u0646\u0647 \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0639\u0646\u0627\u0635\u0631 \u0645\u062E\u0627\u0644\u0641\u0629 (${check.reason || "\u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D \u0623\u0648 \u0631\u0645\u0648\u0632 \u063A\u064A\u0631 \u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627"}). \u064A\u0631\u062C\u0649 \u062A\u0639\u062F\u064A\u0644 \u0627\u0644\u0648\u0635\u0641 \u0644\u064A\u0643\u0648\u0646 \u0645\u0634\u0647\u062F\u0627\u064B \u0637\u0628\u064A\u0639\u064A\u0627\u064B \u0623\u0648 \u0645\u0639\u0645\u0627\u0631\u064A\u0627\u064B \u0641\u0642\u0637.`,
-          rejected: true
-        });
-      }
-      return res.json({
-        imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`,
-        promptUsed: safeImagePrompt
+    }
+    if (!check.safe) {
+      return res.status(400).json({
+        error: `\u26D4 \u062A\u0645 \u0631\u0641\u0636 \u0627\u0644\u063A\u0644\u0627\u0641 \u0627\u0644\u0645\u0648\u0644\u062F \u0644\u0623\u0646\u0647 \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0639\u0646\u0627\u0635\u0631 \u0645\u062E\u0627\u0644\u0641\u0629 (${check.reason || "\u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D \u0623\u0648 \u0631\u0645\u0648\u0632 \u063A\u064A\u0631 \u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627"}). \u064A\u0631\u062C\u0649 \u062A\u0639\u062F\u064A\u0644 \u0627\u0644\u0648\u0635\u0641 \u0644\u064A\u0643\u0648\u0646 \u0645\u0634\u0647\u062F\u0627\u064B \u0637\u0628\u064A\u0639\u064A\u0627\u064B \u0623\u0648 \u0645\u0639\u0645\u0627\u0631\u064A\u0627\u064B \u0641\u0642\u0637.`,
+        rejected: true
       });
     }
-    const svgPrompt = `You are a master book cover designer and SVG vector artist.
-Create a rich, layered, atmospheric vertical book cover SVG artwork (exact viewBox="0 0 800 1066", width="800", height="1066") matching:
-- Novel Title: "${cleanTitle}"
-- Genre: "${genre}"
-- Scene Description: "${cleanDesc}"
-
-STRICT VISUAL & ISLAMIC RULES (ZERO EXCEPTIONS):
-1. ZERO living beings with souls (\u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D): NO humans, faces, eyes, silhouettes of people, animals, birds, insects, creatures, or statues.
-2. ZERO shirk, idols, crosses, pentagrams, witchcraft symbols, or religious mockery.
-3. Depict ONLY atmospheric inanimate scenery matching the description using layered <defs> (<linearGradient>, <radialGradient>, <filter>), dramatic skies/moons/stars/lighting, mountains/dunes/ocean waves/architecture/arches/trees/lanterns/open books/paths/geometric borders/arabesque frames.
-4. Render the exact novel title "${cleanTitle}" boldly, legibly, and artistically near the upper-center of the cover inside the SVG (using clean <text font-family="Amiri, Cairo, serif" font-weight="700" text-anchor="middle" x="400" ...>, wrapping across 2 <text> lines if the title is long, with a subtle dark/light contrast backing or shadow so it's crystal clear).
-5. Include clean bottom watermark/label "\u0631\u0648\u0627\u064A\u062A\u064A" subtly near y="1015".
-6. Output ONLY valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1066" width="800" height="1066">...</svg> with NO markdown code fences and NO <script> or external URLs.`;
-    const svgResult = await runTextWithModelDiscovery(
-      activeKey,
-      [{ role: "user", parts: [{ text: svgPrompt }] }],
-      { generationConfig: { temperature: 0.7, maxOutputTokens: 4096 } }
-    );
-    const safeSvg = sanitizeSvgArtwork(svgResult.text || "");
-    if (!safeSvg) {
-      return res.status(500).json({ error: "\u26A0\uFE0F \u062A\u0639\u0630\u0631 \u062A\u0648\u0644\u064A\u062F \u062A\u0635\u0645\u064A\u0645 \u0627\u0644\u063A\u0644\u0627\u0641. \u064A\u0631\u062C\u0649 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0628\u0648\u0635\u0641 \u0623\u0648\u0636\u062D." });
-    }
     return res.json({
-      svgArtwork: safeSvg,
-      title: cleanTitle,
+      imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`,
       promptUsed: safeImagePrompt,
-      modelUsed: svgResult.modelUsed
+      modelUsed: generated.modelUsed
     });
   } catch (err) {
-    req.log.error({ err }, "Generate cover failed");
-    const formatted = formatGeminiError(err?.message || String(err || "Unknown error"));
+    req.log.error({ err }, "Generate real cover failed");
+    const formatted = formatGeminiError(err?.message || String(err || "Unknown error"), "image");
     return res.status(formatted.status).json({ error: formatted.error });
   }
 });
@@ -1838,10 +1862,10 @@ async function inspectImageForViolation(imageUrl, extraApiKey) {
 \u0623\u062C\u0628 \u0628\u0635\u064A\u063A\u0629 JSON \u0641\u0642\u0637 \u0628\u062F\u0648\u0646 \u0623\u064A \u0646\u0635 \u062E\u0627\u0631\u062C JSON:
 {"isProhibited": true, "reason": "..."} \u0623\u0648 {"isProhibited": false, "reason": ""}`;
     const candidateModels = [
-      "gemini-2.0-flash",
       "gemini-2.5-flash",
-      "gemini-1.5-flash",
-      "gemini-2.0-flash-lite"
+      "gemini-2.5-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-3-flash-preview"
     ];
     const safeMime = mimeType.startsWith("image/") ? mimeType : "image/jpeg";
     for (const activeKey of candidateKeys) {

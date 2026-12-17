@@ -24,17 +24,23 @@ function extractGoogleDetail(errMsg: string): string {
   return errMsg;
 }
 
-function formatGeminiClientError(errMsg: string): string {
+function formatGeminiClientError(errMsg: string, context: 'text' | 'image' = 'text'): string {
   const detail = extractGoogleDetail(errMsg || '');
   const lower = detail.toLowerCase();
   if (lower.includes('api_key_invalid') || lower.includes('api key not valid') || lower.includes('invalid api key')) {
     return `⚠️ مفتاح Gemini المدخل غير صالح. يرجى التأكد من نسخه بشكل صحيح من Google AI Studio.\n(${detail})`;
   }
   if (lower.includes('limit: 0')) {
+    if (context === 'image') {
+      return `⚠️ Google AI Studio أرجع حد استخدام (limit: 0) لنماذج توليد الصور الحقيقية على هذا المفتاح المجاني — توليد الصور الحقيقية في Google AI Studio يتطلب تفعيل الفوترة (Pay-as-you-go / Billing) في مشروع Google Cloud المرتبط بالمفتاح أو استخدام مفتاح بمشروع مفعّل.\n(رد Google الفعلي: ${detail})`;
+    }
     return `⚠️ أعاد Google AI Studio حد استخدام (limit: 0) لهذا النموذج على هذا المفتاح/المشروع. جرّب إنشاء مفتاح جديد في مشروع جديد (New Project) من Google AI Studio.\n(رد Google الفعلي: ${detail})`;
   }
   if (lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('429')) {
     return `⚠️ حدّ طلبات مؤقت من Google Gemini (429): انتظر بضع ثوانٍ ثم أعد المحاولة.\n(رد Google الفعلي: ${detail})`;
+  }
+  if (lower.includes('billing') || lower.includes('billed users')) {
+    return `⚠️ نموذج توليد الصور يتطلب تفعيل حساب الفوترة في Google AI Studio / Google Cloud لهذا المفتاح.\n(رد Google الفعلي: ${detail})`;
   }
   return detail;
 }
@@ -71,6 +77,20 @@ async function safeParseJson(response: Response): Promise<{ ok: boolean; status:
   }
 }
 
+function extractInlineImageFromParts(parts: any[]): { mimeType: string; data: string } | null {
+  if (!Array.isArray(parts)) return null;
+  for (const p of parts) {
+    const inline = p?.inlineData || p?.inline_data;
+    if (inline?.data && typeof inline.data === 'string') {
+      return {
+        mimeType: inline.mimeType || inline.mime_type || 'image/png',
+        data: inline.data,
+      };
+    }
+  }
+  return null;
+}
+
 function rankTextModel(id: string): number {
   const m = id.toLowerCase();
   if (m === 'gemini-2.5-flash') return 0;
@@ -90,9 +110,12 @@ function rankTextModel(id: string): number {
 
 function rankImageModel(id: string): number {
   const m = id.toLowerCase();
-  if (m === 'gemini-2.5-flash-image') return 5;
-  if (m.startsWith('gemini-3') && m.includes('flash') && m.includes('image')) return 10;
-  if (m.startsWith('gemini-3') && m.includes('image')) return 15;
+  if (m === 'gemini-3.1-flash-image' || m === 'gemini-3.1-flash-image-preview') return 0;
+  if (m.startsWith('gemini-3') && m.includes('flash') && m.includes('image')) return 3;
+  if (m.includes('nano-banana')) return 5;
+  if (m.startsWith('gemini-3') && m.includes('image')) return 8;
+  if (m === 'gemini-2.5-flash-image') return 12;
+  if (m.includes('flash') && m.includes('image')) return 16;
   if (m.includes('image')) return 25;
   if (m.startsWith('imagen-4')) return 35;
   if (m.startsWith('imagen-3')) return 40;
@@ -118,8 +141,15 @@ async function listModelsDirect(apiKey: string): Promise<{ ok: boolean; errorDet
 async function discoverModelsDirect(apiKey: string): Promise<{ textModels: string[]; imageModels: string[]; imagenModels: string[] }> {
   const fallback = {
     textModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.8-flash', 'gemini-3-flash-preview', 'gemma-3-27b-it'],
-    imageModels: ['gemini-2.5-flash-image', 'gemini-3.1-flash-image-preview', 'gemini-2.0-flash-exp-image-generation'],
-    imagenModels: ['imagen-3.0-generate-002', 'imagen-4.0-generate-001'],
+    imageModels: [
+      'gemini-3.1-flash-image-preview',
+      'gemini-3.1-flash-image',
+      'gemini-3-pro-image-preview',
+      'nano-banana-pro-preview',
+      'gemini-2.5-flash-image',
+      'gemini-2.0-flash-exp-image-generation',
+    ],
+    imagenModels: ['imagen-4.0-generate-001', 'imagen-3.0-generate-002'],
   };
   try {
     const listed = await listModelsDirect(apiKey);
@@ -240,58 +270,6 @@ function containsDisallowedVisualRequestClient(text: string): string | null {
   return null;
 }
 
-function sanitizeSvgArtwork(rawSvg: string): string | null {
-  const match = rawSvg.match(/<svg[\s\S]*?<\/svg>/i);
-  if (!match) return null;
-  return match[0]
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/<image[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
-    .replace(/javascript:/gi, '');
-}
-
-export async function renderSvgToCoverDataUrl(svgMarkup: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const cleanSvg = svgMarkup.includes('xmlns=')
-      ? svgMarkup
-      : svgMarkup.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
-
-    const blob = new Blob([cleanSvg], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const img = new Image();
-
-    img.onload = () => {
-      try {
-        const canvas = document.createElement('canvas');
-        canvas.width = 800;
-        canvas.height = 1066;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          URL.revokeObjectURL(url);
-          reject(new Error('Canvas context unavailable'));
-          return;
-        }
-        ctx.fillStyle = '#0f0f0f';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        URL.revokeObjectURL(url);
-        resolve(canvas.toDataURL('image/jpeg', 0.9));
-      } catch (err) {
-        URL.revokeObjectURL(url);
-        reject(err);
-      }
-    };
-
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error('Failed to render SVG cover'));
-    };
-
-    img.src = url;
-  });
-}
-
 const generateWithRetry = async (params: any, _provider: 'openai' | 'gemini' = 'gemini', retries = 2, backoff = 2000): Promise<any> => {
   const customKey = getCustomGeminiApiKey();
   const bodyParams = {
@@ -394,7 +372,7 @@ export const verifyGeminiApiKey = async (apiKey: string): Promise<{ valid: boole
       [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
       { maxOutputTokens: 16, temperature: 0 }
     );
-    return { valid: true, message: `تم التحقق من المفتاح بنجاح (${res.modelUsed}) ✓` };
+    return { valid: true, message: `تم التحقق من المفتاح وتفعيله بنجاح (${res.modelUsed}) ✓` };
   } catch (err: any) {
     return {
       valid: false,
@@ -437,22 +415,13 @@ export const generateNovelCover = async (params: {
 
     const parsed = await safeParseJson(response);
     if (!parsed.isHtmlOrInvalid && response.status !== 404 && response.status !== 502 && response.status !== 503) {
-      if (!parsed.ok || parsed.data?.error) {
-        throw new Error(parsed.data?.error || '⚠️ تعذر إنشاء الغلاف بالذكاء الاصطناعي.');
+      if (!parsed.ok || parsed.data?.error || !parsed.data?.imageDataUrl) {
+        throw new Error(parsed.data?.error || '⚠️ تعذر إنشاء الغلاف الحقيقي بالذكاء الاصطناعي.');
       }
-      if (parsed.data?.imageDataUrl) {
-        return {
-          imageDataUrl: parsed.data.imageDataUrl,
-          promptUsed: parsed.data.promptUsed,
-        };
-      }
-      if (parsed.data?.svgArtwork) {
-        const rendered = await renderSvgToCoverDataUrl(parsed.data.svgArtwork);
-        return {
-          imageDataUrl: rendered,
-          promptUsed: parsed.data.promptUsed,
-        };
-      }
+      return {
+        imageDataUrl: parsed.data.imageDataUrl,
+        promptUsed: parsed.data.promptUsed,
+      };
     }
   } catch (err: any) {
     if (err?.message?.includes('⛔') || err?.message?.includes('⚠️')) {
@@ -460,37 +429,62 @@ export const generateNovelCover = async (params: {
     }
   }
 
-  // Direct Google AI Studio cover generation fallback
+  // Direct Google AI Studio real image generation fallback (when backend endpoint returned non-JSON)
   const { imageModels, imagenModels } = await discoverModelsDirect(customKey);
-  const safePrompt = `Vertical portrait literary book cover design (aspect ratio 3:4). Atmospheric, moody inanimate scene: "${params.description}". Include the exact novel title "${params.title}" prominently in clear, elegant book cover typography. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO living creatures, NO idols, NO crosses, NO occult symbols, NO religious mockery.`;
+  const safePrompt = `Professional cinematic literary book cover artwork (vertical 3:4 portrait). Atmospheric, richly detailed inanimate scene: "${params.description}". Render the exact novel title "${params.title}" prominently and crisply in bold, elegant book-cover typography integrated into the design. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO living creatures, NO idols, NO crosses, NO occult symbols, NO religious mockery.`;
+
+  const allImageModels = [
+    ...imageModels,
+    'gemini-3.1-flash-image-preview',
+    'gemini-3.1-flash-image',
+    'gemini-3-pro-image-preview',
+    'nano-banana-pro-preview',
+    'gemini-2.5-flash-image',
+    'gemini-2.0-flash-exp-image-generation',
+  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
 
   let generated: { mimeType: string; data: string } | null = null;
+  let lastImgErr: any = null;
 
-  for (const imgModel of imageModels) {
-    try {
-      const resp = await fetch(`${GEMINI_REST_BASE}/models/${encodeURIComponent(imgModel)}:generateContent?key=${encodeURIComponent(customKey)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: safePrompt }] }],
-          generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
-        }),
-      });
-      const parsed = await safeParseJson(resp);
-      const parts = parsed.data?.candidates?.[0]?.content?.parts || [];
-      const imagePart = parts.find((p: any) => p?.inlineData?.data);
-      if (imagePart?.inlineData?.data) {
-        generated = {
-          mimeType: imagePart.inlineData.mimeType || 'image/png',
-          data: imagePart.inlineData.data,
-        };
-        break;
+  for (const imgModel of allImageModels) {
+    const cfgAttempts = [
+      { responseModalities: ['IMAGE', 'TEXT'], imageConfig: { aspectRatio: '3:4' } },
+      { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: '3:4' } },
+      { responseModalities: ['IMAGE', 'TEXT'] },
+      { responseModalities: ['IMAGE'] },
+    ];
+    for (const generationConfig of cfgAttempts) {
+      try {
+        const resp = await fetch(`${GEMINI_REST_BASE}/models/${encodeURIComponent(imgModel)}:generateContent?key=${encodeURIComponent(customKey)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: safePrompt }] }],
+            generationConfig,
+          }),
+        });
+        const parsed = await safeParseJson(resp);
+        const parts = parsed.data?.candidates?.[0]?.content?.parts || [];
+        const extracted = extractInlineImageFromParts(parts);
+        if (extracted) {
+          generated = extracted;
+          break;
+        }
+        if (parsed.data?.error?.message) {
+          lastImgErr = new Error(formatGeminiClientError(`[${imgModel}] ${parsed.data.error.message}`, 'image'));
+          if (parsed.status === 404 || parsed.status === 429 || parsed.data.error.message.toLowerCase().includes('limit: 0')) {
+            break;
+          }
+        }
+      } catch (e: any) {
+        lastImgErr = e;
       }
-    } catch {}
+    }
+    if (generated) break;
   }
 
   if (!generated) {
-    for (const imagenModel of imagenModels) {
+    for (const imagenModel of [...imagenModels, 'imagen-4.0-generate-001', 'imagen-3.0-generate-002'].filter((m, i, arr) => m && arr.indexOf(m) === i)) {
       try {
         const resp = await fetch(`${GEMINI_REST_BASE}/models/${encodeURIComponent(imagenModel)}:predict?key=${encodeURIComponent(customKey)}`, {
           method: 'POST',
@@ -506,57 +500,41 @@ export const generateNovelCover = async (params: {
           generated = { mimeType: pred.mimeType || 'image/png', data: pred.bytesBase64Encoded };
           break;
         }
-      } catch {}
-    }
-  }
-
-  if (generated) {
-    try {
-      const audit = await directGenerateText(customKey, [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: `Strict Islamic visual safety check for a novel cover. Reject if image contains ANY living being with a soul (human, face, eye, animal, bird, creature, statue of a being), shirk/idols/cross/occult symbol, or mockery of religion. Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
-            },
-            { inlineData: { mimeType: generated.mimeType, data: generated.data } },
-          ],
-        },
-      ], { temperature: 0.1, maxOutputTokens: 200 });
-      const parsedAudit = JSON.parse(audit.text.replace(/```json\n?|\n?```/g, '').trim());
-      if (parsedAudit?.safe === false) {
-        throw new Error(`⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${parsedAudit.reason || 'ذوات أرواح أو رموز غير مسموح بها'}).`);
+        if (parsed.data?.error?.message) {
+          lastImgErr = new Error(formatGeminiClientError(`[${imagenModel}] ${parsed.data.error.message}`, 'image'));
+        }
+      } catch (e: any) {
+        lastImgErr = e;
       }
-    } catch (auditErr: any) {
-      if (auditErr?.message?.includes('⛔')) throw auditErr;
     }
-
-    return { imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`, promptUsed: safePrompt };
   }
 
-  // Fallback to bespoke AI-designed SVG book cover rendered cleanly to JPEG
-  const svgRes = await directGenerateText(customKey, [
-    {
-      role: 'user',
-      parts: [
-        {
-          text: `You are a master book cover designer and SVG vector artist.
-Create a rich, layered atmospheric vertical book cover SVG artwork (viewBox="0 0 800 1066", width="800", height="1066") matching:
-- Novel Title: "${params.title}"
-- Genre: "${params.genre || 'drama'}"
-- Scene Description: "${params.description}"
-STRICT RULES: ZERO humans, faces, silhouettes of people, animals, birds, creatures, idols, crosses, occult symbols, or religious mockery. Render only inanimate scenery, architecture, atmospheric lighting, and bold legible cover title typography "${params.title}". Output ONLY <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1066" width="800" height="1066">...</svg>.`,
-        },
-      ],
-    },
-  ], { temperature: 0.7, maxOutputTokens: 4096 });
-
-  const safeSvg = sanitizeSvgArtwork(svgRes.text || '');
-  if (!safeSvg) {
-    throw new Error('⚠️ تعذر توليد تصميم الغلاف بالذكاء الاصطناعي.');
+  if (!generated) {
+    throw lastImgErr || new Error('⚠️ تعذر توليد صورة حقيقية من نماذج الصور في Google AI Studio. يرجى التأكد من تفعيل صلاحية توليد الصور لمفتاحك.');
   }
-  const rendered = await renderSvgToCoverDataUrl(safeSvg);
-  return { imageDataUrl: rendered, promptUsed: safePrompt };
+
+  // Post-generation Islamic visual safety check
+  try {
+    const audit = await directGenerateText(customKey, [
+      {
+        role: 'user',
+        parts: [
+          {
+            text: `Strict Islamic visual safety check for a novel cover. Reject if image contains ANY living being with a soul (human, face, eye, animal, bird, creature, statue of a being), shirk/idols/cross/occult symbol, or mockery of religion. Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
+          },
+          { inlineData: { mimeType: generated.mimeType, data: generated.data } },
+        ],
+      },
+    ], { temperature: 0.1, maxOutputTokens: 200 });
+    const parsedAudit = JSON.parse(audit.text.replace(/```json\n?|\n?```/g, '').trim());
+    if (parsedAudit?.safe === false) {
+      throw new Error(`⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${parsedAudit.reason || 'ذوات أرواح أو رموز غير مسموح بها'}).`);
+    }
+  } catch (auditErr: any) {
+    if (auditErr?.message?.includes('⛔')) throw auditErr;
+  }
+
+  return { imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`, promptUsed: safePrompt };
 };
 
 export const generatePlot = async (

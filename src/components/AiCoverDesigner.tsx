@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Sparkles, RefreshCw, Settings, AlertTriangle, X } from 'lucide-react';
 import { generateNovelCover, getCustomGeminiApiKey, getAiErrorMessage } from '../services/gemini';
 import { resizeAndCompressImage } from '../utils/image';
@@ -30,7 +30,17 @@ export const AiCoverDesigner: React.FC<AiCoverDesignerProps> = ({
   const [description, setDescription] = useState('');
   const [generating, setGenerating] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const hasKey = getCustomGeminiApiKey().length >= 15;
+  const [hasKey, setHasKey] = useState(() => getCustomGeminiApiKey().length >= 15);
+
+  useEffect(() => {
+    const syncKey = () => setHasKey(getCustomGeminiApiKey().length >= 15);
+    window.addEventListener('roayti-ai-key-updated', syncKey);
+    window.addEventListener('storage', syncKey);
+    return () => {
+      window.removeEventListener('roayti-ai-key-updated', syncKey);
+      window.removeEventListener('storage', syncKey);
+    };
+  }, []);
 
   const handleGenerate = async () => {
     setErrorMsg('');
