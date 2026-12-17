@@ -80,6 +80,20 @@ function formatGeminiError(errMsg: string, context: "text" | "image" = "text"): 
   };
 }
 
+function parseJsonLoose(rawText: string): any {
+  const cleaned = (rawText || "").replace(/```json\n?|\n?```/gi, "").trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error("Invalid JSON");
+  }
+}
+
 function stripModelPrefix(name: string): string {
   return name.replace(/^models\//, "").trim();
 }
@@ -643,9 +657,9 @@ STRICT RULES (NO EXCEPTIONS):
 If REJECTED, respond with JSON only:
 {"allowed": false, "reasonAr": "سبب الرفض بالعربية بشكل واضح ومهذب"}
 
-If ALLOWED, write two detailed English prompts for a vertical portrait book cover (3:4):
-- "geminiImagePrompt": Rich cinematic book cover artwork depicting ONLY inanimate atmospheric scenery, architecture, nature, or inanimate objects matching the description, with the book title "${cleanTitle}" integrated clearly, strictly ZERO humans/animals/birds/living creatures/shirk/religious mockery.
-- "backgroundScenePrompt": Rich atmospheric inanimate book cover background painting matching the description, with clean upper composition space and NO text/letters at all (so we render crisp Arabic typography over it), completely uninhabited scenery, zero people, nobody, no humans, no faces, no animals, no birds, no living creatures, no idols, no crosses, no magic symbols.
+If ALLOWED, translate EVERY visual object, color, weather, lighting, and atmosphere from User Description faithfully into two vivid English prompts for a vertical portrait book cover (3:4):
+- "geminiImagePrompt": Stylized digital oil painting and cinematic book cover illustration depicting the exact inanimate scene, architecture, nature, or inanimate objects described by the user, with the exact book title "${cleanTitle}" artistically lettered, NOT a stock photograph, painted fantasy/literary cover art style, strictly ZERO humans/animals/birds/living creatures/shirk/religious mockery.
+- "backgroundScenePrompt": Detailed stylized digital oil painting book cover background illustration (painterly concept art brushwork, dramatic chiaroscuro lighting, literary cover art — NOT a realistic photograph) faithfully depicting every visual detail in the user description in clear English ONLY (zero Arabic letters), with clean darker upper sky/space and NO text/letters at all, completely uninhabited scenery, zero people, nobody, no humans, no faces, no animals, no birds, no living creatures, no idols, no crosses, no magic symbols.
 
 Respond with valid JSON ONLY:
 {"allowed": true, "geminiImagePrompt": "...", "backgroundScenePrompt": "..."}`;
@@ -656,10 +670,9 @@ Respond with valid JSON ONLY:
       const reviewResp = await runTextWithModelDiscovery(
         activeKey,
         [{ role: "user", parts: [{ text: reviewPrompt }] }],
-        { generationConfig: { temperature: 0.25, maxOutputTokens: 1024 } }
+        { generationConfig: { temperature: 0.3, maxOutputTokens: 1024 } }
       );
-      const rawJson = (reviewResp.text || "").replace(/```json\n?|\n?```/g, "").trim();
-      const parsed = JSON.parse(rawJson);
+      const parsed = parseJsonLoose(reviewResp.text || "");
       if (parsed && parsed.allowed === false) {
         return res.status(400).json({
           error: parsed.reasonAr || "⛔ الوصف يتضمن عناصر غير مسموح بها (ذوات أرواح أو رموز شركية أو إساءة دينية). يرجى وصف مشهد خالٍ من الكائنات الحية.",
@@ -680,11 +693,36 @@ Respond with valid JSON ONLY:
       }
     }
 
+    // If JSON parsing failed and description contains non-Latin script (e.g. Arabic), translate faithfully into English painted artwork prompt via Gemini
+    if (!backgroundScenePrompt || /[\u0600-\u06FF]/.test(backgroundScenePrompt)) {
+      try {
+        const transResp = await runTextWithModelDiscovery(
+          activeKey,
+          [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `Translate this book cover visual description into one concise, vivid English prompt (under 55 words) for a stylized digital oil painting literary book cover illustration (NOT a photograph). Keep EVERY specific inanimate object/place mentioned, NO humans/animals/birds, NO text: "${cleanDesc}"`,
+                },
+              ],
+            },
+          ],
+          { generationConfig: { temperature: 0.25, maxOutputTokens: 200 } }
+        );
+        const translated = (transResp.text || "").replace(/["`\n\r]/g, " ").replace(/[\u0600-\u06FF]/g, "").trim();
+        if (translated.length >= 12) {
+          backgroundScenePrompt = `${translated}, digital oil painting book cover illustration, painterly fantasy concept art, dramatic lighting, uninhabited, nobody, no humans, no animals, no text`;
+        }
+      } catch {}
+    }
+
     if (!geminiImagePrompt) {
-      geminiImagePrompt = `Professional cinematic literary book cover artwork (vertical 3:4 portrait), moody atmospheric inanimate scene inspired by "${cleanDesc}", displaying the exact book title "${cleanTitle}" clearly and artistically. Empty uninhabited scene, strictly no humans, no faces, no animals, no birds, no living creatures, no idols, no crosses, no occult symbols.`;
+      const englishScene = backgroundScenePrompt || `atmospheric inanimate literary scene inspired by ${cleanDesc}`;
+      geminiImagePrompt = `Stylized digital oil painting literary book cover artwork (vertical 3:4 portrait): ${englishScene}, displaying the exact book title "${cleanTitle}" clearly and artistically. Empty uninhabited scene, strictly no humans, no faces, no animals, no birds, no living creatures, no idols, no crosses, no occult symbols.`;
     }
     if (!backgroundScenePrompt) {
-      backgroundScenePrompt = `Cinematic atmospheric painted book cover illustration matching "${cleanDesc}", uninhabited moody landscape and architecture, dramatic lighting, rich textures, completely empty of people and animals, no humans, no faces, no silhouettes, no birds, no creatures, no text, no letters, no symbols.`;
+      backgroundScenePrompt = `Stylized digital oil painting literary book cover illustration, dramatic chiaroscuro atmosphere, glowing lanterns, misty nocturnal horizon, rich brushwork texture, completely empty uninhabited scene, nobody, no humans, no faces, no animals, no birds, no text, no letters`;
     }
 
     const tryGenerateWithGoogleImageModels = async (
@@ -758,8 +796,7 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
           ],
           { generationConfig: { temperature: 0.1, maxOutputTokens: 256 } }
         );
-        const cleanAudit = (auditResp.text || "").replace(/```json\n?|\n?```/g, "").trim();
-        const parsedAudit = JSON.parse(cleanAudit);
+        const parsedAudit = parseJsonLoose(auditResp.text || "");
         return {
           safe: parsedAudit?.safe !== false,
           reason: parsedAudit?.reason,
@@ -802,21 +839,19 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
       });
     }
 
-    // Attempt 2: Real AI raster image generation when customer's Google AI Studio key is on free-tier (no billing on Google image models).
-    // When allowClientRender is enabled, hand back the Gemini-vetted & crafted prompt so the user's browser uses its own IP
-    // instead of hitting Pollinations' shared-IP 45s limit on the hosting server.
-    if (allowClientRender) {
-      return res.json({
-        mode: "client_render",
-        backgroundScenePrompt,
-        title: cleanTitle,
-        promptUsed: backgroundScenePrompt,
-        modelUsed: "gemini-art-director+client-flux",
-      });
-    }
-
+    // Attempt 2: Generate painted book cover art on the server FIRST (so the browser gets clean generated bytes directly,
+    // without calling external image URLs unless the shared server IP hits Pollinations' temporary 45s rate limit).
     const aiRasterResult = await fetchPollinationsRealImage(backgroundScenePrompt, 0);
     if (!aiRasterResult.image) {
+      if (allowClientRender) {
+        return res.json({
+          mode: "client_render",
+          backgroundScenePrompt,
+          title: cleanTitle,
+          promptUsed: backgroundScenePrompt,
+          modelUsed: "gemini-art-director+client-flux",
+        });
+      }
       if (aiRasterResult.retryAfterSeconds) {
         return res.status(429).json({
           error: `⏳ خادم توليد الصور يسمح بصورة كل لحظات لتفادي الضغط. يرجى الانتظار ${aiRasterResult.retryAfterSeconds} ثانية ثم الضغط على إعادة التوليد.`,
@@ -884,8 +919,7 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
       ],
       { generationConfig: { temperature: 0.1, maxOutputTokens: 256 } }
     );
-    const cleanAudit = (auditResp.text || "").replace(/```json\n?|\n?```/g, "").trim();
-    const parsedAudit = JSON.parse(cleanAudit);
+    const parsedAudit = parseJsonLoose(auditResp.text || "");
     return res.json({
       safe: parsedAudit?.safe !== false,
       reason: parsedAudit?.reason,

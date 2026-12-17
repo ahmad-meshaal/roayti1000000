@@ -594,7 +594,10 @@ async function auditGeneratedCoverWithGemini(customKey: string, mimeType: string
       ],
       { temperature: 0.1, maxOutputTokens: 200 }
     );
-    const parsedAudit = JSON.parse(audit.text.replace(/```json\n?|\n?```/g, '').trim());
+    const cleanRaw = audit.text.replace(/```json\n?|\n?```/gi, '').trim();
+    const startIdx = cleanRaw.indexOf('{');
+    const endIdx = cleanRaw.lastIndexOf('}');
+    const parsedAudit = JSON.parse(startIdx !== -1 && endIdx > startIdx ? cleanRaw.slice(startIdx, endIdx + 1) : cleanRaw);
     if (parsedAudit?.safe === false) {
       throw new Error(
         `⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${parsedAudit.reason || 'ذوات أرواح أو رموز غير مسموح بها'}).`
@@ -715,8 +718,43 @@ export const generateNovelCover = async (params: {
   }
 
   // Direct client fallback if backend proxy isn't reachable (static host)
+  // First use customer's Gemini key to check Sharia rules & translate Arabic description into a faithful painterly English prompt
+  let translatedScenePrompt = '';
+  try {
+    const dirReview = await directGenerateText(
+      customKey,
+      [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `You are an Islamic book-cover art director. Analyze "${params.description}" for novel "${params.title}".
+Reject if it contains living beings with souls (humans, faces, eyes, animals, birds, monsters, statues), shirk/idols/crosses/occult symbols, or religious mockery.
+If rejected reply JSON: {"allowed":false,"reasonAr":"سبب الرفض بالعربية"}
+If allowed, translate EVERY visual element faithfully into an English painterly digital oil painting book cover prompt (NOT a photograph, no text, no living beings):
+{"allowed":true,"backgroundScenePrompt":"..."}`,
+            },
+          ],
+        },
+      ],
+      { temperature: 0.25, maxOutputTokens: 400 }
+    );
+    const cleaned = dirReview.text.replace(/```json\n?|\n?```/gi, '').trim();
+    const sIdx = cleaned.indexOf('{');
+    const eIdx = cleaned.lastIndexOf('}');
+    const parsedDir = JSON.parse(sIdx !== -1 && eIdx > sIdx ? cleaned.slice(sIdx, eIdx + 1) : cleaned);
+    if (parsedDir?.allowed === false) {
+      throw new Error(parsedDir.reasonAr || '⛔ الوصف يتضمن عناصر غير مسموح بها (ذوات أرواح أو رموز شركية).');
+    }
+    if (typeof parsedDir?.backgroundScenePrompt === 'string') {
+      translatedScenePrompt = parsedDir.backgroundScenePrompt.trim();
+    }
+  } catch (dirErr: any) {
+    if (dirErr?.message?.includes('⛔')) throw dirErr;
+  }
+
   const { imageModels, imagenModels } = await discoverModelsDirect(customKey);
-  const safePrompt = `Professional cinematic literary book cover artwork (vertical 3:4 portrait). Atmospheric, richly detailed inanimate scene: "${params.description}". Render the exact novel title "${params.title}" prominently and crisply. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO living creatures, NO idols, NO crosses, NO occult symbols, NO religious mockery.`;
+  const safePrompt = `Stylized digital oil painting literary book cover artwork (vertical 3:4 portrait): ${translatedScenePrompt || params.description}. Render the exact novel title "${params.title}" prominently and crisply. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO living creatures, NO idols, NO crosses, NO occult symbols.`;
 
   let generated: { mimeType: string; data: string } | null = null;
   for (const imgModel of imageModels) {
@@ -777,7 +815,9 @@ export const generateNovelCover = async (params: {
     };
   }
 
-  const bgPrompt = `Cinematic atmospheric painted book cover illustration matching "${params.description}", uninhabited moody landscape and architecture, completely empty of people and animals, no humans, no faces, no silhouettes, no birds, no creatures, no text, no letters`;
+  const bgPrompt = translatedScenePrompt && !/[\u0600-\u06FF]/.test(translatedScenePrompt)
+    ? `${translatedScenePrompt}, digital oil painting book cover illustration, painterly fantasy concept art, dramatic lighting, uninhabited, nobody, no humans, no animals, no text`
+    : `Stylized digital oil painting book cover illustration inspired by ${params.description.replace(/[\u0600-\u06FF]+/g, '').trim() || 'mysterious night library lantern and misty ancient skyline'}, uninhabited moody architecture, rich painterly brushwork, nobody, no humans, no animals, no text`;
   const rendered = await fetchPollinationsClientImage(bgPrompt, 0);
   await auditGeneratedCoverWithGemini(customKey, rendered.mimeType, rendered.b64);
   const finalImage = await compositeBookCoverWithTitle(rendered.base64Url, params.title);
