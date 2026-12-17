@@ -264,7 +264,11 @@ function containsDisallowedVisualRequestClient(text: string): string | null {
  * Composites a clean 3:4 book cover image from the real AI raster illustration,
  * trims any bottom edge badge cleanly, and renders crisp novel title typography.
  */
-async function compositeBookCoverWithTitle(imageDataUrl: string, novelTitle: string): Promise<string> {
+async function compositeBookCoverWithTitle(
+  imageDataUrl: string,
+  novelTitle: string,
+  trimBottomWatermark: boolean = false
+): Promise<string> {
   if (typeof document === 'undefined') return imageDataUrl;
   try {
     await document.fonts?.ready?.catch(() => {});
@@ -286,8 +290,8 @@ async function compositeBookCoverWithTitle(imageDataUrl: string, novelTitle: str
           return;
         }
 
-        // Crop bottom 8% cleanly so any generator bottom badge never appears on the book cover
-        const srcHeight = Math.round(img.height * 0.92);
+        // Only trim bottom edge when falling back to generators that place an edge badge
+        const srcHeight = trimBottomWatermark ? Math.round(img.height * 0.92) : img.height;
         const srcWidth = img.width;
         const targetRatio = w / h;
         const srcRatio = srcWidth / srcHeight;
@@ -649,11 +653,11 @@ export const generateNovelCover = async (params: {
         throw new Error(parsed.data?.error || '⚠️ تعذر إنشاء الغلاف الحقيقي بالذكاء الاصطناعي.');
       }
 
-      // Google native image model returned a complete cover
+      // Google native image model or backend FLUX.1-schnell returned a complete cover
       if (parsed.data?.imageDataUrl) {
         const rawImage = parsed.data.imageDataUrl as string;
         const finalImage = parsed.data?.needsTitleOverlay
-          ? await compositeBookCoverWithTitle(rawImage, params.title)
+          ? await compositeBookCoverWithTitle(rawImage, params.title, Boolean(parsed.data?.trimBottomWatermark))
           : rawImage;
         return {
           imageDataUrl: finalImage,
@@ -676,7 +680,7 @@ export const generateNovelCover = async (params: {
     try {
       const rendered = await fetchPollinationsClientImage(craftedPromptFromBackend, 0);
       await auditGeneratedCoverWithGemini(customKey, rendered.mimeType, rendered.b64);
-      const finalImage = await compositeBookCoverWithTitle(rendered.base64Url, params.title);
+      const finalImage = await compositeBookCoverWithTitle(rendered.base64Url, params.title, true);
       return { imageDataUrl: finalImage, promptUsed: craftedPromptFromBackend };
     } catch (clientErr: any) {
       if (clientErr?.message?.includes('⛔')) throw clientErr;
@@ -701,7 +705,7 @@ export const generateNovelCover = async (params: {
         if (!retryParsed.isHtmlOrInvalid && retryParsed.ok && retryParsed.data?.imageDataUrl) {
           const rawImage = retryParsed.data.imageDataUrl as string;
           const finalImage = retryParsed.data?.needsTitleOverlay
-            ? await compositeBookCoverWithTitle(rawImage, params.title)
+            ? await compositeBookCoverWithTitle(rawImage, params.title, Boolean(retryParsed.data?.trimBottomWatermark))
             : rawImage;
           return { imageDataUrl: finalImage, promptUsed: retryParsed.data.promptUsed };
         }
@@ -820,7 +824,7 @@ If allowed, translate EVERY visual element faithfully into an English painterly 
     : `Stylized digital oil painting book cover illustration inspired by ${params.description.replace(/[\u0600-\u06FF]+/g, '').trim() || 'mysterious night library lantern and misty ancient skyline'}, uninhabited moody architecture, rich painterly brushwork, nobody, no humans, no animals, no text`;
   const rendered = await fetchPollinationsClientImage(bgPrompt, 0);
   await auditGeneratedCoverWithGemini(customKey, rendered.mimeType, rendered.b64);
-  const finalImage = await compositeBookCoverWithTitle(rendered.base64Url, params.title);
+  const finalImage = await compositeBookCoverWithTitle(rendered.base64Url, params.title, true);
   return { imageDataUrl: finalImage, promptUsed: bgPrompt };
 };
 

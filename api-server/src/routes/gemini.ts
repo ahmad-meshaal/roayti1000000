@@ -343,6 +343,78 @@ async function callImagenPredictREST(
   return null;
 }
 
+function stripDiffusionNegations(prompt: string): string {
+  return (prompt || "")
+    .replace(/\b(?:no|zero|without|never|free of|empty of|avoid)\s+(?:any\s+)?(?:humans?|people|persons?|men|women|boys?|girls?|child(?:ren)?|faces?|eyes?|hands?|silhouettes?|figures?|animals?|birds?|insects?|dragons?|monsters?|creatures?|statues?|idols?|cross(?:es)?|symbols?|text|letters?|watermarks?)\b/gi, "")
+    .replace(/\b(?:nobody|uninhabited)\b/gi, "deserted")
+    .replace(/,\s*,+/g, ",")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[,\s]+|[,\s]+$/g, "")
+    .trim();
+}
+
+async function fetchFluxSchnellRealImage(prompt: string): Promise<{ mimeType: string; data: string } | null> {
+  const cleanPrompt = stripDiffusionNegations(prompt).slice(0, 650);
+  const endpoints = [
+    "https://evalstate-flux1-schnell.hf.space/gradio_api",
+    "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api",
+  ];
+
+  for (const base of endpoints) {
+    try {
+      const submitCtrl = new AbortController();
+      const submitTimer = setTimeout(() => submitCtrl.abort(), 15000);
+      const submitResp = await fetch(`${base}/call/infer`, {
+        method: "POST",
+        signal: submitCtrl.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          data: [cleanPrompt, 0, true, 768, 1024, 4],
+        }),
+      });
+      clearTimeout(submitTimer);
+      if (!submitResp.ok) continue;
+
+      const submitData = (await submitResp.json()) as { event_id?: string };
+      if (!submitData?.event_id) continue;
+
+      const sseCtrl = new AbortController();
+      const sseTimer = setTimeout(() => sseCtrl.abort(), 40000);
+      const sseResp = await fetch(`${base}/call/infer/${encodeURIComponent(submitData.event_id)}`, {
+        signal: sseCtrl.signal,
+      });
+      const sseText = await sseResp.text();
+      clearTimeout(sseTimer);
+
+      const dataLine = sseText.split("\n").find((line) => line.startsWith("data: "));
+      if (!dataLine || sseText.includes("event: error")) continue;
+
+      const payload = JSON.parse(dataLine.slice(6));
+      const imgUrl = payload?.[0]?.url as string | undefined;
+      if (!imgUrl) continue;
+
+      const imgCtrl = new AbortController();
+      const imgTimer = setTimeout(() => imgCtrl.abort(), 20000);
+      const imgResp = await fetch(imgUrl, { signal: imgCtrl.signal });
+      clearTimeout(imgTimer);
+      if (!imgResp.ok) continue;
+
+      const ct = (imgResp.headers.get("content-type") || "image/webp").toLowerCase();
+      if (!ct.startsWith("image/")) continue;
+      const buf = Buffer.from(await imgResp.arrayBuffer());
+      if (buf.length < 3000) continue;
+
+      return {
+        mimeType: ct.split(";")[0].trim() || "image/webp",
+        data: buf.toString("base64"),
+      };
+    } catch {
+      // try next Space
+    }
+  }
+  return null;
+}
+
 async function fetchPollinationsRealImage(
   prompt: string,
   seedOffset: number = 0
@@ -659,7 +731,7 @@ If REJECTED, respond with JSON only:
 
 If ALLOWED, translate EVERY visual object, color, weather, lighting, and atmosphere from User Description faithfully into two vivid English prompts for a vertical portrait book cover (3:4):
 - "geminiImagePrompt": Stylized digital oil painting and cinematic book cover illustration depicting the exact inanimate scene, architecture, nature, or inanimate objects described by the user, with the exact book title "${cleanTitle}" artistically lettered, NOT a stock photograph, painted fantasy/literary cover art style, strictly ZERO humans/animals/birds/living creatures/shirk/religious mockery.
-- "backgroundScenePrompt": Detailed stylized digital oil painting book cover background illustration (painterly concept art brushwork, dramatic chiaroscuro lighting, literary cover art — NOT a realistic photograph) faithfully depicting every visual detail in the user description in clear English ONLY (zero Arabic letters), with clean darker upper sky/space and NO text/letters at all, completely uninhabited scenery, zero people, nobody, no humans, no faces, no animals, no birds, no living creatures, no idols, no crosses, no magic symbols.
+- "backgroundScenePrompt": Detailed stylized digital oil painting book cover background illustration (painterly concept art brushwork, dramatic chiaroscuro lighting, literary cover art — NOT a realistic photograph) faithfully depicting every visual detail in the user description in clear English ONLY (zero Arabic letters), with clean darker upper sky/space. CRITICAL PROMPT RULE FOR IMAGE DIFFUSION: describe ONLY concrete inanimate scenery, architecture, weather, light, or inanimate objects using positive framing (such as "deserted", "unoccupied", "empty silent setting", "pure architectural landscape", "still life"). NEVER include negation words naming beings or objects to avoid (do NOT write words like "human", "people", "animal", "bird", "face", "creature", "cross", "idol", "text" anywhere in backgroundScenePrompt, because diffusion models render nouns even after "no").
 
 Respond with valid JSON ONLY:
 {"allowed": true, "geminiImagePrompt": "...", "backgroundScenePrompt": "..."}`;
@@ -712,17 +784,19 @@ Respond with valid JSON ONLY:
         );
         const translated = (transResp.text || "").replace(/["`\n\r]/g, " ").replace(/[\u0600-\u06FF]/g, "").trim();
         if (translated.length >= 12) {
-          backgroundScenePrompt = `${translated}, digital oil painting book cover illustration, painterly fantasy concept art, dramatic lighting, uninhabited, nobody, no humans, no animals, no text`;
+          backgroundScenePrompt = `${stripDiffusionNegations(translated)}, digital oil painting book cover illustration, painterly fantasy concept art, dramatic lighting, deserted unoccupied scenery, pure still life atmosphere`;
         }
       } catch {}
     }
 
     if (!geminiImagePrompt) {
-      const englishScene = backgroundScenePrompt || `atmospheric inanimate literary scene inspired by ${cleanDesc}`;
+      const englishScene = stripDiffusionNegations(backgroundScenePrompt) || `atmospheric inanimate literary scene inspired by ${cleanDesc}`;
       geminiImagePrompt = `Stylized digital oil painting literary book cover artwork (vertical 3:4 portrait): ${englishScene}, displaying the exact book title "${cleanTitle}" clearly and artistically. Empty uninhabited scene, strictly no humans, no faces, no animals, no birds, no living creatures, no idols, no crosses, no occult symbols.`;
     }
     if (!backgroundScenePrompt) {
-      backgroundScenePrompt = `Stylized digital oil painting literary book cover illustration, dramatic chiaroscuro atmosphere, glowing lanterns, misty nocturnal horizon, rich brushwork texture, completely empty uninhabited scene, nobody, no humans, no faces, no animals, no birds, no text, no letters`;
+      backgroundScenePrompt = `Stylized digital oil painting literary book cover illustration, dramatic chiaroscuro atmosphere, glowing warm lanterns, misty nocturnal horizon, rich brushwork texture, pure architectural and landscape still life, completely deserted and unoccupied`;
+    } else {
+      backgroundScenePrompt = stripDiffusionNegations(backgroundScenePrompt);
     }
 
     const tryGenerateWithGoogleImageModels = async (
@@ -839,14 +913,50 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
       });
     }
 
-    // Attempt 2: Generate painted book cover art on the server FIRST (so the browser gets clean generated bytes directly,
-    // without calling external image URLs unless the shared server IP hits Pollinations' temporary 45s rate limit).
+    // Attempt 2 (Primary High-Res AI Generator): Real FLUX.1-schnell neural painting on backend + Gemini Vision Sharia safety check
+    const fluxImage = await fetchFluxSchnellRealImage(backgroundScenePrompt);
+    if (fluxImage) {
+      let visionCheck = await verifyGeneratedCoverSafe(fluxImage.mimeType, fluxImage.data);
+      if (!visionCheck.safe) {
+        const retryPureLandscape = await fetchFluxSchnellRealImage(
+          `Stylized digital oil painting book cover illustration of a deserted glowing lantern beside ancient stone archways under starry misty sky, painterly fantasy art, pure architectural still life, unoccupied, silent landscape`
+        );
+        if (retryPureLandscape) {
+          const retryCheck = await verifyGeneratedCoverSafe(retryPureLandscape.mimeType, retryPureLandscape.data);
+          if (retryCheck.safe) {
+            return res.json({
+              imageDataUrl: `data:${retryPureLandscape.mimeType};base64,${retryPureLandscape.data}`,
+              needsTitleOverlay: true,
+              trimBottomWatermark: false,
+              title: cleanTitle,
+              promptUsed: backgroundScenePrompt,
+              modelUsed: "flux.1-schnell+gemini-vision",
+            });
+          }
+        }
+        return res.status(400).json({
+          error: `⛔ تم رفض الصورة المولدة لاحتوائها على عناصر غير مسموح بها (${visionCheck.reason || "ذوات أرواح أو رموز مخالفة"}). جرّب وصفاً طبيعياً أو معمارياً أوضح.`,
+          rejected: true,
+        });
+      }
+      return res.json({
+        imageDataUrl: `data:${fluxImage.mimeType};base64,${fluxImage.data}`,
+        needsTitleOverlay: true,
+        trimBottomWatermark: false,
+        title: cleanTitle,
+        promptUsed: backgroundScenePrompt,
+        modelUsed: "flux.1-schnell+gemini-vision",
+      });
+    }
+
+    // Attempt 3 (Backup): Pollinations server-side -> client_render fallback only if FLUX.1 Spaces were busy
     const aiRasterResult = await fetchPollinationsRealImage(backgroundScenePrompt, 0);
     if (!aiRasterResult.image) {
       if (allowClientRender) {
         return res.json({
           mode: "client_render",
           backgroundScenePrompt,
+          trimBottomWatermark: true,
           title: cleanTitle,
           promptUsed: backgroundScenePrompt,
           modelUsed: "gemini-art-director+client-flux",
@@ -875,6 +985,7 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
     return res.json({
       imageDataUrl: `data:${aiRaster.mimeType};base64,${aiRaster.data}`,
       needsTitleOverlay: true,
+      trimBottomWatermark: true,
       title: cleanTitle,
       promptUsed: backgroundScenePrompt,
       modelUsed: "ai-flux+gemini-vision",
