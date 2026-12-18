@@ -7,10 +7,63 @@ const API_BASE = import.meta.env.VITE_API_URL
   : `${(import.meta.env.BASE_URL as string) || '/'}api`.replace(/\/+/g, '/').replace(/\/$/, '');
 
 const GEMINI_REST_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const LEGACY_KEY_STORAGE = 'custom_gemini_api_key';
+const TEXT_KEY_STORAGE = 'custom_gemini_text_api_key';
+const IMAGE_KEY_STORAGE = 'custom_gemini_image_api_key';
+const ROUTE_STATUS_STORAGE = 'custom_gemini_routes_status';
+
+export const getTextGeminiApiKey = (): string => {
+  if (typeof localStorage === 'undefined') return '';
+  return (localStorage.getItem(TEXT_KEY_STORAGE) || localStorage.getItem(LEGACY_KEY_STORAGE) || '').trim();
+};
+
+export const getImageGeminiApiKey = (): string => {
+  if (typeof localStorage === 'undefined') return '';
+  return (localStorage.getItem(IMAGE_KEY_STORAGE) || localStorage.getItem(LEGACY_KEY_STORAGE) || '').trim();
+};
 
 export const getCustomGeminiApiKey = (): string => {
-  if (typeof localStorage === 'undefined') return '';
-  return (localStorage.getItem('custom_gemini_api_key') || '').trim();
+  return getTextGeminiApiKey() || getImageGeminiApiKey();
+};
+
+export const saveGeminiApiKeyToBothRoutes = (apiKey: string): void => {
+  if (typeof localStorage === 'undefined') return;
+  const clean = (apiKey || '').trim();
+  if (!clean) {
+    localStorage.removeItem(LEGACY_KEY_STORAGE);
+    localStorage.removeItem(TEXT_KEY_STORAGE);
+    localStorage.removeItem(IMAGE_KEY_STORAGE);
+    localStorage.removeItem(ROUTE_STATUS_STORAGE);
+  } else {
+    localStorage.setItem(LEGACY_KEY_STORAGE, clean);
+    localStorage.setItem(TEXT_KEY_STORAGE, clean);
+    localStorage.setItem(IMAGE_KEY_STORAGE, clean);
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('roayti-ai-key-updated'));
+  }
+};
+
+export const getGeminiRoutesStatus = (): {
+  textReady: boolean;
+  imageReady: boolean;
+  imageEngine?: string;
+} => {
+  if (typeof localStorage === 'undefined') return { textReady: false, imageReady: false };
+  const hasText = getTextGeminiApiKey().length >= 15;
+  const hasImage = getImageGeminiApiKey().length >= 15;
+  try {
+    const raw = localStorage.getItem(ROUTE_STATUS_STORAGE);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        textReady: hasText && parsed?.textReady !== false,
+        imageReady: hasImage && parsed?.imageReady !== false,
+        imageEngine: parsed?.imageEngine,
+      };
+    }
+  } catch {}
+  return { textReady: hasText, imageReady: hasImage };
 };
 
 function extractGoogleDetail(errMsg: string): string {
@@ -391,10 +444,11 @@ async function compositeBookCoverWithTitle(
 }
 
 const generateWithRetry = async (params: any, _provider: 'openai' | 'gemini' = 'gemini', retries = 2, backoff = 2000): Promise<any> => {
-  const customKey = getCustomGeminiApiKey();
+  // Route 1: Dedicated Text AI Route
+  const textKey = getTextGeminiApiKey();
   const bodyParams = {
     ...params,
-    ...(customKey ? { userApiKey: customKey } : {}),
+    ...(textKey ? { userApiKey: textKey } : {}),
   };
 
   let lastError: any;
@@ -402,11 +456,11 @@ const generateWithRetry = async (params: any, _provider: 'openai' | 'gemini' = '
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const response = await fetch(`${API_BASE}/gemini/generate`, {
+      const response = await fetch(`${API_BASE}/gemini/text/generate`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(customKey ? { 'x-gemini-api-key': customKey } : {}),
+          ...(textKey ? { 'x-gemini-text-key': textKey, 'x-gemini-api-key': textKey } : {}),
         },
         body: JSON.stringify(bodyParams),
       });
@@ -436,12 +490,12 @@ const generateWithRetry = async (params: any, _provider: 'openai' | 'gemini' = '
     }
   }
 
-  if (shouldFallbackDirect && customKey && customKey.length >= 15) {
+  if (shouldFallbackDirect && textKey && textKey.length >= 15) {
     try {
       const normalizedContents = typeof params?.contents === 'string'
         ? [{ role: 'user', parts: [{ text: params.contents }] }]
         : params?.contents;
-      return await directGenerateText(customKey, normalizedContents, params?.config);
+      return await directGenerateText(textKey, normalizedContents, params?.config);
     } catch (directErr: any) {
       lastError = directErr;
     }
@@ -459,46 +513,126 @@ const ai = {
   }
 };
 
-export const verifyGeminiApiKey = async (apiKey: string): Promise<{ valid: boolean; message?: string; error?: string }> => {
+export const verifyGeminiApiKey = async (
+  apiKey: string
+): Promise<{
+  valid: boolean;
+  textRouteReady?: boolean;
+  imageRouteReady?: boolean;
+  imageEngine?: string;
+  message?: string;
+  error?: string;
+}> => {
   const cleanKey = apiKey.trim();
   if (!cleanKey) {
-    return { valid: false, error: 'يرجى إدخال مفتاح Google Gemini أولاً' };
+    return { valid: false, textRouteReady: false, imageRouteReady: false, error: 'يرجى إدخال مفتاح Google Gemini أولاً' };
   }
 
+  // Verify BOTH dedicated backend routes independently with the ONE user key:
+  // 1) Text route (/api/gemini/text/verify) -> stories, chapters, summaries, assistant
+  // 2) Images & Upload route (/api/gemini/images/verify) -> AI cover generation, Vision audit & upload
   try {
-    const response = await fetch(`${API_BASE}/gemini/verify-key`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-gemini-api-key': cleanKey,
-      },
-      body: JSON.stringify({ apiKey: cleanKey }),
-    });
-    const parsed = await safeParseJson(response);
-    if (!parsed.isHtmlOrInvalid && parsed.data && typeof parsed.data.valid === 'boolean') {
-      return parsed.data;
+    const [textResp, imageResp] = await Promise.all([
+      fetch(`${API_BASE}/gemini/text/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-gemini-text-key': cleanKey,
+          'x-gemini-api-key': cleanKey,
+        },
+        body: JSON.stringify({ apiKey: cleanKey }),
+      }),
+      fetch(`${API_BASE}/gemini/images/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-gemini-image-key': cleanKey,
+          'x-gemini-api-key': cleanKey,
+        },
+        body: JSON.stringify({ apiKey: cleanKey }),
+      }),
+    ]);
+
+    const [textParsed, imageParsed] = await Promise.all([
+      safeParseJson(textResp),
+      safeParseJson(imageResp),
+    ]);
+
+    if (!textParsed.isHtmlOrInvalid && !imageParsed.isHtmlOrInvalid) {
+      if (!textParsed.data?.valid) {
+        return {
+          valid: false,
+          textRouteReady: false,
+          imageRouteReady: false,
+          error: textParsed.data?.error || '⚠️ تعذر التحقق من المفتاح في مسار النصوص.',
+        };
+      }
+      if (!imageParsed.data?.valid) {
+        return {
+          valid: false,
+          textRouteReady: true,
+          imageRouteReady: false,
+          error: imageParsed.data?.error || '⚠️ تعذر التحقق من المفتاح في مسار الصور والأغلفة.',
+        };
+      }
+
+      saveGeminiApiKeyToBothRoutes(cleanKey);
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          ROUTE_STATUS_STORAGE,
+          JSON.stringify({
+            textReady: true,
+            imageReady: true,
+            imageEngine: imageParsed.data?.imageEngine || 'flux.1-schnell+gemini-vision',
+          })
+        );
+      }
+
+      return {
+        valid: true,
+        textRouteReady: true,
+        imageRouteReady: true,
+        imageEngine: imageParsed.data?.imageEngine,
+        message: `تم التحقق من المفتاح ورفعه إلى المسارين بنجاح: مسار النصوص (${textParsed.data?.modelUsed || 'Gemini'}) ومسار الصور والأغلفة (${imageParsed.data?.imageEngine || 'AI Cover'}) ✓`,
+      };
     }
   } catch {
-    // Fall through to direct Google AI Studio verification
+    // Fall through to direct Google AI Studio verification for both routes
   }
 
   try {
     const listed = await listModelsDirect(cleanKey);
     if (!listed.ok) {
-      return { valid: false, error: formatGeminiClientError(listed.errorDetail || 'Invalid key') };
+      return { valid: false, textRouteReady: false, imageRouteReady: false, error: formatGeminiClientError(listed.errorDetail || 'Invalid key') };
     }
     const res = await directGenerateText(
       cleanKey,
       [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
       { maxOutputTokens: 16, temperature: 0 }
     );
+    saveGeminiApiKeyToBothRoutes(cleanKey);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(
+        ROUTE_STATUS_STORAGE,
+        JSON.stringify({
+          textReady: true,
+          imageReady: true,
+          imageEngine: 'flux.1-schnell+gemini-vision',
+        })
+      );
+    }
     return {
       valid: true,
-      message: `تم التحقق من المفتاح وتفعيله بنجاح! جميع ميزات الذكاء الاصطناعي وتصميم الأغلفة جاهزة (${res.modelUsed}) ✓`,
+      textRouteReady: true,
+      imageRouteReady: true,
+      imageEngine: res.modelUsed,
+      message: `تم التحقق من المفتاح ورفعه إلى مسار النصوص ومسار الصور بنجاح (${res.modelUsed}) ✓`,
     };
   } catch (err: any) {
     return {
       valid: false,
+      textRouteReady: false,
+      imageRouteReady: false,
       error: getAiErrorMessage(err) || '⚠️ المفتاح غير صالح أو تعذر التحقق منه.',
     };
   }
@@ -560,12 +694,13 @@ async function fetchPollinationsClientImage(
 }
 
 async function auditGeneratedCoverWithGemini(customKey: string, mimeType: string, b64: string): Promise<void> {
-  // Try backend audit endpoint first
+  // Route 2: Dedicated Image Audit endpoint
   try {
-    const resp = await fetch(`${API_BASE}/gemini/audit-cover`, {
+    const resp = await fetch(`${API_BASE}/gemini/images/audit-cover`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-gemini-image-key': customKey,
         'x-gemini-api-key': customKey,
       },
       body: JSON.stringify({ imageBase64: b64, mimeType, userApiKey: customKey }),
@@ -618,7 +753,8 @@ export const generateNovelCover = async (params: {
   genre?: string;
   language?: string;
 }): Promise<{ imageDataUrl: string; promptUsed?: string }> => {
-  const customKey = getCustomGeminiApiKey();
+  // Route 2: Dedicated Image & Cover API Key
+  const customKey = getImageGeminiApiKey();
   if (!customKey || customKey.length < 15) {
     throw new Error('⚠️ لتوليد غلاف بالذكاء الاصطناعي، يرجى التوجه إلى صفحة «الإعدادات» وإدخال مفتاح Google Gemini الخاص بك من Google AI Studio وتفعيله.');
   }
@@ -631,10 +767,11 @@ export const generateNovelCover = async (params: {
   let craftedPromptFromBackend: string | null = null;
 
   try {
-    const response = await fetch(`${API_BASE}/gemini/generate-cover`, {
+    const response = await fetch(`${API_BASE}/gemini/images/generate-cover`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-gemini-image-key': customKey,
         'x-gemini-api-key': customKey,
       },
       body: JSON.stringify({
@@ -686,10 +823,11 @@ export const generateNovelCover = async (params: {
       if (clientErr?.message?.includes('⛔')) throw clientErr;
       // Fallback ONCE to backend IP if client IP is rate-limited or blocked
       try {
-        const serverRetry = await fetch(`${API_BASE}/gemini/generate-cover`, {
+        const serverRetry = await fetch(`${API_BASE}/gemini/images/generate-cover`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'x-gemini-image-key': customKey,
             'x-gemini-api-key': customKey,
           },
           body: JSON.stringify({
@@ -1129,14 +1267,14 @@ export const sanitizeWithAI = async (text: string): Promise<string> => {
   if (!containsShirkOrProhibited(text)) return text;
 
   try {
-    const customKey = getCustomGeminiApiKey();
-    const res = await fetch(`${API_BASE}/gemini/sanitize`, {
+    const textKey = getTextGeminiApiKey();
+    const res = await fetch(`${API_BASE}/gemini/text/sanitize`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(customKey ? { 'x-gemini-api-key': customKey } : {}),
+        ...(textKey ? { 'x-gemini-text-key': textKey, 'x-gemini-api-key': textKey } : {}),
       },
-      body: JSON.stringify({ text, customApiKey: customKey }),
+      body: JSON.stringify({ text, customApiKey: textKey }),
     });
     const parsed = await safeParseJson(res);
     if (parsed.ok && parsed.data?.sanitizedText) {

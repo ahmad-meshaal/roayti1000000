@@ -5,10 +5,17 @@ const BASE = import.meta.env.VITE_API_URL
 async function req<T>(path: string, opts?: RequestInit): Promise<T> {
   const url = `${BASE}${path}`;
   const customGeminiKey =
-    typeof localStorage !== 'undefined' ? (localStorage.getItem('custom_gemini_api_key') || '').trim() : '';
+    typeof localStorage !== 'undefined'
+      ? (
+          localStorage.getItem('custom_gemini_image_api_key') ||
+          localStorage.getItem('custom_gemini_api_key') ||
+          ''
+        ).trim()
+      : '';
   const extraHeaders: Record<string, string> = {};
   if (customGeminiKey) {
     extraHeaders['x-gemini-api-key'] = customGeminiKey;
+    extraHeaders['x-gemini-image-key'] = customGeminiKey;
   }
 
   const res = await fetch(url, {

@@ -15,7 +15,7 @@ import * as api from './lib/api';
 import mammoth from 'mammoth';
 import { encryptData, decryptData } from './lib/encryption';
 import { Novel, Chapter, Character, UserProfile, Follow, Comment, LibraryItem, ReadingProgress, ExternalLink } from './types';
-import { generateText, suggestCharacter, verifyGeminiApiKey, getCustomGeminiApiKey } from './services/gemini';
+import { generateText, suggestCharacter, verifyGeminiApiKey, getCustomGeminiApiKey, saveGeminiApiKeyToBothRoutes, getGeminiRoutesStatus } from './services/gemini';
 import { TypographicAvatar, TypographicBanner, getSafeBannerText, getSafeAvatarText, PROFILE_FONT_OPTIONS } from './components/TypographicProfile';
 import { AiCoverDesigner, AiCoverModal } from './components/AiCoverDesigner';
 import { sanitizeIslamicContent } from './lib/sanitizer';
@@ -5754,16 +5754,15 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
       if (typeof localStorage !== 'undefined') {
         const trimmedKey = (customAiKey || '').trim();
         if (trimmedKey) {
-          localStorage.setItem('custom_gemini_api_key', trimmedKey);
+          saveGeminiApiKeyToBothRoutes(trimmedKey);
           setHasSavedAiKey(trimmedKey.length >= 15);
           if (isAdmin && trimmedKey.length >= 15) {
             await api.saveServerModerationKey(effectiveEmail || 'ahmad.meshaal.2040@gmail.com', trimmedKey, false).catch(() => {});
           }
         } else {
-          localStorage.removeItem('custom_gemini_api_key');
+          saveGeminiApiKeyToBothRoutes('');
           setHasSavedAiKey(false);
         }
-        window.dispatchEvent(new Event('roayti-ai-key-updated'));
       }
       const cleanAvatar = avatarText.trim();
       const cleanBanner = bannerText.trim();
@@ -6156,10 +6155,9 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
               onClick={async () => {
                 const trimmedKey = customAiKey.trim();
                 if (!trimmedKey) {
-                  localStorage.removeItem('custom_gemini_api_key');
+                  saveGeminiApiKeyToBothRoutes('');
                   setHasSavedAiKey(false);
-                  window.dispatchEvent(new Event('roayti-ai-key-updated'));
-                  showToast('تم إزالة مفتاح الذكاء الاصطناعي من هذا المتصفح', 'success');
+                  showToast('تم إزالة مفتاح الذكاء الاصطناعي من مسار النصوص ومسار الصور', 'success');
                   return;
                 }
                 if (trimmedKey.length < 15) {
@@ -6173,16 +6171,18 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
                     showToast(verifyRes?.error || '⚠️ تعذر تفعيل المفتاح؛ تأكد من صحته في Google AI Studio.', 'error');
                     return;
                   }
-                  localStorage.setItem('custom_gemini_api_key', trimmedKey);
+                  saveGeminiApiKeyToBothRoutes(trimmedKey);
                   setHasSavedAiKey(true);
-                  window.dispatchEvent(new Event('roayti-ai-key-updated'));
                   if (isAdmin) {
                     try {
                       await api.saveServerModerationKey(effectiveEmail || 'ahmad.meshaal.2040@gmail.com', trimmedKey, true);
                       setServerModStatus({ hasKey: true, source: 'database' });
                     } catch {}
                   }
-                  showToast('✓ تم التحقق من المفتاح وتفعيله بنجاح! جميع ميزات الذكاء الاصطناعي وتصميم الأغلفة جاهزة الآن.', 'success');
+                  showToast(
+                    verifyRes.message || '✓ تم التحقق من المفتاح ورفعه لمسار النصوص ومسار الصور والأغلفة بنجاح!',
+                    'success'
+                  );
                 } catch (err: any) {
                   showToast('⚠️ تعذر التحقق من المفتاح: ' + (err?.message || 'خطأ في الاتصال'), 'error');
                 } finally {
@@ -6205,9 +6205,15 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
               <ExternalLinkIcon size={14} /> {t('get_free_key_link', 'اضغط هنا للحصول على مفتاحك المجاني فوراً من Google AI Studio')}
             </a>
             {hasSavedAiKey ? (
-              <span className="text-[11px] font-bold text-green-700 bg-green-100 px-3 py-1 rounded-full">
-                ✓ {t('key_active', 'المفتاح مفعل وشغال')}
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-green-700 bg-green-100 px-2.5 py-1 rounded-full">
+                  ✓ {t('text_route_active', 'مسار النصوص مفعّل')}
+                </span>
+                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">
+                  ✓ {t('image_route_active', 'مسار الصور والأغلفة مفعّل')}
+                  {getGeminiRoutesStatus().imageEngine ? ` (${getGeminiRoutesStatus().imageEngine})` : ''}
+                </span>
+              </div>
             ) : (
               <span className="text-[11px] font-bold text-amber-800 bg-amber-100 px-3 py-1 rounded-full">
                 ⚠️ {t('no_key_set', 'لم يتم إدخال مفتاح بعد')}

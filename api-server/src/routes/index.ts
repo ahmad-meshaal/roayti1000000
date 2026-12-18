@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import healthRouter from "./health";
 import geminiRouter from "./gemini";
+import geminiImagesRouter from "./geminiImages";
 import uploadRouter from "./upload";
 import usersRouter from "./users";
 import novelsRouter from "./novels";
@@ -19,6 +20,7 @@ const router: IRouter = Router();
 
 router.use(healthRouter);
 router.use(geminiRouter);
+router.use(geminiImagesRouter);
 router.use(uploadRouter);
 router.use(usersRouter);
 router.use(novelsRouter);

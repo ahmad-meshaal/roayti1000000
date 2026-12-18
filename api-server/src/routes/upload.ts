@@ -13,6 +13,10 @@ router.post("/upload", async (req, res) => {
       base64Data: string;
       path: string;
     };
+    const imageRouteKey =
+      ((req.headers?.["x-gemini-image-key"] as string) ||
+        (req.headers?.["x-gemini-api-key"] as string) ||
+        "").trim();
 
     if (!base64Data || !storagePath) {
       res.status(400).json({ error: "base64Data and path are required" });
@@ -49,7 +53,11 @@ router.post("/upload", async (req, res) => {
     const downloadToken = uploadData.downloadTokens;
     const downloadUrl = `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/${encodedPath}?alt=media&token=${downloadToken}`;
 
-    res.json({ url: downloadUrl });
+    res.json({
+      url: downloadUrl,
+      route: "images",
+      imageKeyAttached: imageRouteKey.length >= 15,
+    });
   } catch (err: any) {
     req.log.error({ err }, "Upload route error");
     res.status(500).json({ error: err?.message || "Upload failed" });

@@ -1,4 +1,5 @@
 import { resizeAndCompressImage } from '../utils/image';
+import { getImageGeminiApiKey } from './gemini';
 
 /**
  * Uploads a base64 image via the api-server to Firebase Storage.
@@ -7,15 +8,19 @@ import { resizeAndCompressImage } from '../utils/image';
  */
 export const uploadBase64Image = async (base64Data: string, _path: string, uid?: string): Promise<string> => {
   const uploadUrl = `${(import.meta.env.BASE_URL as string) || '/'}api/upload`.replace('//', '/');
-  const customGeminiKey =
-    typeof localStorage !== 'undefined' ? (localStorage.getItem('custom_gemini_api_key') || '').trim() : '';
+  const customGeminiKey = getImageGeminiApiKey();
 
   try {
     const response = await fetch(uploadUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(customGeminiKey ? { 'x-gemini-api-key': customGeminiKey } : {}),
+        ...(customGeminiKey
+          ? {
+              'x-gemini-image-key': customGeminiKey,
+              'x-gemini-api-key': customGeminiKey,
+            }
+          : {}),
       },
       body: JSON.stringify({ base64Data, path: _path, ...(uid ? { uid } : {}) }),
     });

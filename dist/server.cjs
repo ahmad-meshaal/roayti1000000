@@ -671,14 +671,14 @@ async function generateSitemapHtml(hostUrl) {
 </body>
 </html>`;
 }
-var import_express12, import_drizzle_orm10, router12, SITE_NAME_AR, SITE_NAME_EN, SITE_NAME, SITE_DESCRIPTION_AR, SITE_DESCRIPTION_EN, SITE_DESCRIPTION, SITE_LOGO, STATIC_SECTIONS, sitemap_default;
+var import_express13, import_drizzle_orm10, router13, SITE_NAME_AR, SITE_NAME_EN, SITE_NAME, SITE_DESCRIPTION_AR, SITE_DESCRIPTION_EN, SITE_DESCRIPTION, SITE_LOGO, STATIC_SECTIONS, sitemap_default;
 var init_sitemap = __esm({
   "api-server/src/routes/sitemap.ts"() {
-    import_express12 = require("express");
+    import_express13 = require("express");
     init_src();
     init_schema();
     import_drizzle_orm10 = require("drizzle-orm");
-    router12 = (0, import_express12.Router)();
+    router13 = (0, import_express13.Router)();
     SITE_NAME_AR = "\u0631\u0648\u0627\u064A\u062A\u064A - \u0645\u0646\u0635\u0629 \u0643\u062A\u0627\u0628\u0629 \u0648\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A";
     SITE_NAME_EN = "Roayti - AI-Powered Novel & Story Writing and Reading Platform";
     SITE_NAME = `${SITE_NAME_AR} | ${SITE_NAME_EN}`;
@@ -700,7 +700,7 @@ var init_sitemap = __esm({
       { path: "/#terms", title: "\u0634\u0631\u0648\u0637 \u0627\u0644\u0627\u0633\u062A\u062E\u062F\u0627\u0645 - Terms of Service", description: "\u0627\u0644\u0634\u0631\u0648\u0637 \u0648\u0627\u0644\u0623\u062D\u0643\u0627\u0645 \u0627\u0644\u062E\u0627\u0635\u0629 \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0648\u0646\u0634\u0631 \u0627\u0644\u0645\u062D\u062A\u0648\u0649 | Terms and conditions of service", priority: "0.5", changefreq: "monthly" },
       { path: "/#contact", title: "\u0627\u062A\u0635\u0644 \u0628\u0646\u0627 - Contact Us", description: "\u062A\u0648\u0627\u0635\u0644 \u0645\u0639 \u0641\u0631\u064A\u0642 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A \u0644\u0644\u0627\u0633\u062A\u0641\u0633\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u062F\u0639\u0645 | Contact Roayti support and team", priority: "0.6", changefreq: "monthly" }
     ];
-    router12.get("/sitemap.xml", async (req, res) => {
+    router13.get("/sitemap.xml", async (req, res) => {
       try {
         const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
         const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
@@ -714,7 +714,7 @@ var init_sitemap = __esm({
         res.status(500).send("Error generating sitemap");
       }
     });
-    router12.get(["/sitemap.html", "/sitemap-view"], async (req, res) => {
+    router13.get(["/sitemap.html", "/sitemap-view"], async (req, res) => {
       try {
         const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
         const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
@@ -726,7 +726,7 @@ var init_sitemap = __esm({
         res.status(500).send("Error generating HTML sitemap");
       }
     });
-    router12.get("/sitemap-data", async (req, res) => {
+    router13.get("/sitemap-data", async (req, res) => {
       try {
         const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
         const novels = await db.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
@@ -751,23 +751,23 @@ var init_sitemap = __esm({
         res.status(500).json({ error: e.message });
       }
     });
-    sitemap_default = router12;
+    sitemap_default = router13;
   }
 });
 
 // server.ts
-var import_express18 = __toESM(require("express"), 1);
+var import_express19 = __toESM(require("express"), 1);
 var import_path3 = __toESM(require("path"), 1);
 var import_fs3 = __toESM(require("fs"), 1);
 var import_vite = require("vite");
 
 // api-server/src/app.ts
-var import_express17 = __toESM(require("express"), 1);
+var import_express18 = __toESM(require("express"), 1);
 var import_cors = __toESM(require("cors"), 1);
 var import_pino_http = __toESM(require("pino-http"), 1);
 
 // api-server/src/routes/index.ts
-var import_express16 = require("express");
+var import_express17 = require("express");
 
 // api-server/src/routes/health.ts
 var import_express = require("express");
@@ -778,7 +778,6 @@ router.get("/healthz", (_req, res) => {
 var health_default = router;
 
 // api-server/src/routes/gemini.ts
-var import_crypto = __toESM(require("crypto"), 1);
 var import_express2 = require("express");
 
 // api-server/src/lib/sanitizer.ts
@@ -914,8 +913,8 @@ function sanitizeIslamicContent(text2) {
   return res;
 }
 
-// api-server/src/routes/gemini.ts
-var router2 = (0, import_express2.Router)();
+// api-server/src/lib/geminiCore.ts
+var import_crypto = __toESM(require("crypto"), 1);
 var GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
 var modelDiscoveryCache = /* @__PURE__ */ new Map();
 var DISCOVERY_TTL_MS = 10 * 60 * 1e3;
@@ -925,8 +924,14 @@ function cleanKey(k) {
 function keyCacheId(apiKey) {
   return import_crypto.default.createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
 }
-function resolveApiKeys(req, bodyUserKey, configUserKey) {
-  const headerKey = cleanKey(req.headers?.["x-gemini-api-key"]);
+function clearModelCacheForKey(apiKey) {
+  modelDiscoveryCache.delete(keyCacheId(apiKey));
+}
+function resolveApiKeys(req, bodyUserKey, configUserKey, channel = "any") {
+  const channelHeader = channel === "image" ? cleanKey(req.headers?.["x-gemini-image-key"]) : channel === "text" ? cleanKey(req.headers?.["x-gemini-text-key"]) : "";
+  const headerKey = cleanKey(
+    channelHeader || req.headers?.["x-gemini-api-key"] || req.headers?.["x-gemini-image-key"] || req.headers?.["x-gemini-text-key"]
+  );
   const clientKey = cleanKey(bodyUserKey || configUserKey || headerKey);
   const serverKey = cleanKey(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY);
   const keys = [clientKey, serverKey].filter((k, i, arr) => k && k.length > 10 && arr.indexOf(k) === i);
@@ -979,6 +984,9 @@ function formatGeminiError(errMsg, context = "text") {
     error: `\u26A0\uFE0F \u062A\u0639\u0630\u0631 \u0625\u062A\u0645\u0627\u0645 \u0627\u0644\u0637\u0644\u0628 \u0639\u0628\u0631 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A: ${cleanDetail}`
   };
 }
+function stripModelPrefix(name) {
+  return name.replace(/^models\//, "").trim();
+}
 function parseJsonLoose(rawText) {
   const cleaned = (rawText || "").replace(/```json\n?|\n?```/gi, "").trim();
   try {
@@ -991,9 +999,6 @@ function parseJsonLoose(rawText) {
     }
     throw new Error("Invalid JSON");
   }
-}
-function stripModelPrefix(name) {
-  return name.replace(/^models\//, "").trim();
 }
 function extractInlineImageFromParts(parts) {
   if (!Array.isArray(parts)) return null;
@@ -1191,8 +1196,230 @@ async function callImagenPredictREST(apiKey, modelId, prompt, aspectRatio = "3:4
   }
   return null;
 }
+async function runTextWithModelDiscovery(apiKey, contents, opts) {
+  const discovered = await discoverModelsForKey(apiKey);
+  const pref = opts?.preferredModel ? stripModelPrefix(opts.preferredModel) : "";
+  const ordered = [
+    ...pref && discovered.textModels.includes(pref) ? [pref] : [],
+    ...discovered.textModels
+  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+  let firstQuotaErr = null;
+  let lastErr = null;
+  for (const currentModel of ordered.slice(0, 12)) {
+    try {
+      const res = await callGeminiGenerateContentREST(
+        apiKey,
+        currentModel,
+        contents,
+        opts?.generationConfig,
+        opts?.safetySettings
+      );
+      if (res.text && res.text.trim()) {
+        return { text: res.text, candidates: res.candidates, modelUsed: currentModel };
+      }
+    } catch (err) {
+      lastErr = err;
+      const msg = (err?.message || "").toLowerCase();
+      if (msg.includes("api_key_invalid") || msg.includes("api key not valid")) {
+        throw err;
+      }
+      if (!firstQuotaErr && (err?.statusCode === 429 || msg.includes("quota"))) {
+        firstQuotaErr = err;
+      }
+    }
+  }
+  throw lastErr || firstQuotaErr || new Error("No working Gemini text model found for this API key");
+}
+function containsDisallowedVisualRequest(text2) {
+  if (!text2 || typeof text2 !== "string") return null;
+  const lower = text2.toLowerCase();
+  const livingBeingAr = /(?:إنسان|انسان|بشر|رجل|امرأة|امراة|فتاة|بنت|ولد|شاب|طفل|طفلة|وجه|عيون|عينان|شخصية|أشخاص|اشخاص|أبطال|محارب|فارس|ملك|ملكة|أمير|أميرة|ساحر|ساحرة|حيوان|طير|طائر|طيور|نسر|صقر|غراب|بومة|أسد|نمر|ذئب|ثعلب|حصان|خيل|قطة|قط|كلب|تنين|وحش|كائن|شبح|ملاك|ملائكة|شيطان|عفريت|جن|جني|هيكل عظمي|جمجمة|تمثال)/u;
+  const livingBeingEn = /\b(human|person|people|man|men|woman|women|girl|boy|child|kid|portrait|face|eyes|hand|hands|body|silhouette of a person|warrior|knight|king|queen|prince|princess|wizard|witch|animal|bird|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|cat|dog|dragon|monster|creature|angel|demon|ghost|skull|skeleton|statue|character figure)\b/i;
+  if (livingBeingAr.test(text2) || livingBeingEn.test(lower)) {
+    return "\u26D4 \u0645\u0645\u0646\u0648\u0639 \u062A\u0648\u0644\u064A\u062F \u0623\u063A\u0644\u0641\u0629 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D (\u0623\u0634\u062E\u0627\u0635\u060C \u0648\u062C\u0648\u0647\u060C \u0639\u064A\u0648\u0646\u060C \u062D\u064A\u0648\u0627\u0646\u0627\u062A\u060C \u0637\u064A\u0648\u0631\u060C \u0623\u0648 \u0643\u0627\u0626\u0646\u0627\u062A \u062D\u064A\u0629). \u064A\u0631\u062C\u0649 \u0648\u0635\u0641 \u0645\u0634\u0647\u062F \u0637\u0628\u064A\u0639\u064A \u0623\u0648 \u0645\u0639\u0645\u0627\u0631\u064A \u0623\u0648 \u0631\u0645\u0632\u064A \u062E\u0627\u0644\u064D \u0645\u0646 \u0627\u0644\u0643\u0627\u0626\u0646\u0627\u062A \u0627\u0644\u062D\u064A\u0629.";
+  }
+  const shirkOrMockeryAr = /(?:صنم|أصنام|وثن|أوثان|إله|آلهة|الهة|تأليه|ألوهية|صليب|طلاسم|شعوذة|طقوس سحر|استهزاء|سخرية|إساءة|قرآن ممزق|مسجد محترق)/u;
+  const shirkOrMockeryEn = /\b(idol|idols|pagan|god|gods|goddess|deity|crucifix|cross symbol|pentagram|occult|satanic|witchcraft ritual|mockery of religion|blasphemy)\b/i;
+  if (shirkOrMockeryAr.test(text2) || shirkOrMockeryEn.test(lower) || containsShirkOrProhibited(text2)) {
+    return "\u26D4 \u0645\u0645\u0646\u0648\u0639 \u062A\u0648\u0644\u064A\u062F \u0623\u063A\u0644\u0641\u0629 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0631\u0645\u0648\u0632 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0648\u062B\u0646\u064A\u0629 \u0623\u0648 \u0627\u0633\u062A\u0647\u0632\u0627\u0621 \u0628\u0627\u0644\u062F\u064A\u0646. \u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0648\u0635\u0641 \u0623\u062F\u0628\u064A \u0645\u062A\u0648\u0627\u0641\u0642 \u0645\u0639 \u0627\u0644\u0642\u064A\u0645 \u0627\u0644\u0625\u0633\u0644\u0627\u0645\u064A\u0629.";
+  }
+  return null;
+}
+
+// api-server/src/routes/gemini.ts
+var router2 = (0, import_express2.Router)();
+async function handleVerifyTextRoute(req, res) {
+  try {
+    const bodyKey = req.body?.apiKey || req.body?.userApiKey || "";
+    const { keys } = resolveApiKeys(req, bodyKey, void 0, "text");
+    if (keys.length === 0) {
+      res.status(400).json({ valid: false, route: "text", error: "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0623\u0648\u0644\u0627\u064B" });
+      return;
+    }
+    const activeKey = keys[0];
+    clearModelCacheForKey(activeKey);
+    const listed = await fetchGoogleModelsList(activeKey);
+    if (!listed.ok) {
+      const formatted = formatGeminiError(listed.errorDetail || `HTTP ${listed.status}`, "text");
+      return res.status(formatted.status).json({ valid: false, route: "text", error: formatted.error });
+    }
+    const result = await runTextWithModelDiscovery(
+      activeKey,
+      [{ role: "user", parts: [{ text: "Reply with OK" }] }],
+      { generationConfig: { maxOutputTokens: 16, temperature: 0 } }
+    );
+    return res.json({
+      valid: true,
+      route: "text",
+      modelUsed: result.modelUsed,
+      message: `\u062A\u0645 \u062A\u0641\u0639\u064A\u0644 \u0645\u0633\u0627\u0631 \u0627\u0644\u0646\u0635\u0648\u0635 \u0648\u0627\u0644\u0643\u062A\u0627\u0628\u0629 \u0648\u0628\u0627\u0642\u064A \u0627\u0644\u0645\u064A\u0632\u0627\u062A \u0628\u0646\u062C\u0627\u062D (${result.modelUsed}) \u2713`
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err?.message || "Invalid key", "text");
+    return res.status(formatted.status).json({ valid: false, route: "text", error: formatted.error });
+  }
+}
+router2.post("/gemini/text/verify", handleVerifyTextRoute);
+router2.post("/gemini/verify-key", handleVerifyTextRoute);
+async function handleTextGenerate(req, res) {
+  const { model = "gemini-2.5-flash", contents, config, userApiKey: topLevelUserKey } = req.body;
+  if (!contents) {
+    res.status(400).json({ error: "\u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0637\u0644\u0628 (contents) \u0645\u0637\u0644\u0648\u0628" });
+    return;
+  }
+  const normalizedContents = typeof contents === "string" ? [{ role: "user", parts: [{ text: contents }] }] : contents;
+  if (!Array.isArray(normalizedContents)) {
+    res.status(400).json({ error: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629" });
+    return;
+  }
+  const { userApiKey: configUserKey, ...cleanConfig } = config || {};
+  const { keys: availableKeys, userProvided } = resolveApiKeys(
+    req,
+    topLevelUserKey,
+    typeof configUserKey === "string" ? configUserKey : void 0,
+    "text"
+  );
+  if (availableKeys.length === 0) {
+    res.status(400).json({
+      error: "\u26A0\uFE0F \u0644\u0645 \u064A\u062A\u0645 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0648\u062C\u0647 \u0625\u0644\u0649 \u0635\u0641\u062D\u0629 \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB \u0648\u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0627\u0644\u062E\u0627\u0635 \u0628\u0643 \u0645\u0646 Google AI Studio \u0648\u062A\u0641\u0639\u064A\u0644\u0647."
+    });
+    return;
+  }
+  const islamicInstruction = `
+
+[\u0625\u0631\u0634\u0627\u062F \u0623\u062F\u0628\u064A \u0648\u0623\u0633\u0644\u0648\u0628\u064A \u0625\u0644\u0632\u0627\u0645\u064A \u0644\u0644\u0633\u064A\u0627\u0642:
+- \u064A\u064F\u0645\u0646\u0639 \u0645\u0646\u0639\u0627\u064B \u0628\u0627\u062A\u0627\u064B \u0630\u0643\u0631 \u0623\u064A \u0623\u0644\u0641\u0627\u0638 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0622\u0644\u0647\u0629 \u0628\u0627\u0637\u0644\u0629 \u0623\u0648 \u0627\u062F\u0639\u0627\u0621\u0627\u062A \u0623\u0644\u0648\u0647\u064A\u0629 \u0644\u0644\u0643\u0627\u0626\u0646\u0627\u062A \u0625\u0637\u0644\u0627\u0642\u0627\u064B \u0623\u0648 \u0623\u064A \u0627\u0633\u062A\u0647\u0632\u0627\u0621 \u0628\u0627\u0644\u062F\u064A\u0646.
+- \u0627\u062C\u0639\u0644 \u0627\u0644\u062A\u0639\u0628\u064A\u0631\u0627\u062A \u0645\u062A\u0646\u0627\u063A\u0645\u0629 \u062A\u0645\u0627\u0645\u0627\u064B \u0645\u0639 \u0633\u064A\u0627\u0642 \u0627\u0644\u0645\u0634\u0647\u062F \u0648\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 \u0627\u0644\u0641\u0635\u064A\u062D \u0648\u0627\u0644\u0645\u0644\u062D\u0645\u064A:
+  * \u0641\u064A \u0627\u0644\u0642\u0648\u0649 \u0648\u0627\u0644\u0639\u0646\u0627\u0635\u0631 \u0648\u0627\u0644\u0645\u0639\u0627\u0631\u0643: \u0627\u0633\u062A\u062E\u062F\u0645 \u0623\u0644\u0642\u0627\u0628\u0627\u064B \u0641\u062E\u0645\u0629 \u0645\u062A\u0633\u0642\u0629 \u0645\u062B\u0644 (\u0633\u064A\u062F \u0627\u0644\u0631\u0639\u062F / \u0639\u0627\u0647\u0644 \u0627\u0644\u0635\u0648\u0627\u0639\u0642 / \u0623\u0645\u064A\u0631 \u0627\u0644\u062D\u0631\u0628 / \u0633\u064A\u062F \u0627\u0644\u0646\u0635\u0627\u0644 / \u062D\u0627\u0635\u062F \u0627\u0644\u0623\u0631\u0648\u0627\u062D / \u0633\u064A\u062F \u0627\u0644\u0623\u0639\u0645\u0627\u0642 / \u0633\u0644\u0637\u0627\u0646 \u0627\u0644\u0631\u064A\u0627\u062D) \u0628\u062F\u0644\u0627\u064B \u0645\u0646 (\u0625\u0644\u0647 \u0643\u0630\u0627).
+  * \u0641\u064A \u0627\u0644\u0623\u0639\u0631\u0627\u0642 \u0627\u0644\u0642\u062F\u064A\u0645\u0629 \u0648\u0627\u0644\u0623\u0632\u0645\u0646\u0629: \u0627\u0633\u062A\u062E\u062F\u0645 (\u0627\u0644\u062C\u0628\u0627\u0628\u0631\u0629 \u0627\u0644\u0642\u062F\u0627\u0645\u0649 / \u0627\u0644\u0643\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0623\u0632\u0644\u064A\u0629 / \u0627\u0644\u0623\u0633\u064A\u0627\u062F \u0627\u0644\u0623\u0648\u0627\u0626\u0644 / \u0639\u0647\u062F \u0627\u0644\u0623\u0633\u0627\u0637\u064A\u0631 / \u0635\u0631\u062D \u0627\u0644\u0623\u062C\u062F\u0627\u062F / \u0633\u0644\u0627\u0644\u0629 \u0627\u0644\u0646\u0628\u0644\u0627\u0621) \u0628\u062F\u0644\u0627\u064B \u0645\u0646 (\u0627\u0644\u0622\u0644\u0647\u0629 / \u0623\u0646\u0635\u0627\u0641 \u0622\u0644\u0647\u0629 / \u0645\u0639\u0628\u062F \u0627\u0644\u0622\u0644\u0647\u0629 / \u0639\u0635\u0631 \u0627\u0644\u0622\u0644\u0647\u0629).
+  * \u0641\u064A \u0627\u0644\u062D\u0648\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u0642\u0633\u0645: \u0627\u0633\u062A\u062E\u062F\u0645 (\u0628\u062D\u0642 \u0627\u0644\u0633\u0645\u0627\u0621! / \u0623\u0642\u0633\u0645 \u0628\u0634\u0631\u0641\u064A / \u0648\u064A\u062D\u0643! / \u064A\u0627 \u0644\u0644\u0647\u0648\u0644!) \u0628\u062F\u0644\u0627\u064B \u0645\u0646 \u0627\u0644\u0627\u0633\u062A\u0642\u0633\u0627\u0645 \u0628\u0627\u0644\u0622\u0644\u0647\u0629.
+  * \u0641\u064A \u0627\u0644\u062E\u0636\u0648\u0639 \u0648\u0627\u0644\u062A\u0639\u0638\u064A\u0645: \u0627\u062C\u0639\u0644 \u0627\u0644\u0645\u0634\u0627\u0639\u0631 \u062A\u0639\u0638\u064A\u0645\u0627\u064B \u0648\u0625\u062C\u0644\u0627\u0644\u0627\u064B \u0623\u0648 \u0648\u0644\u0627\u0621\u064B \u0648\u0637\u0627\u0639\u0629 \u0644\u0633\u0644\u0637\u0627\u0646 \u0627\u0644\u0642\u0627\u0626\u062F \u0623\u0648 \u0627\u0644\u062C\u0628\u0627\u0631\u060C \u0648\u062A\u062C\u0646\u0628 \u0623\u0644\u0641\u0627\u0638 \u0627\u0644\u0639\u0628\u0627\u062F\u0629 \u0648\u0627\u0644\u0633\u062C\u0648\u062F \u0644\u0644\u0643\u0627\u0626\u0646\u0627\u062A.
+  * \u0627\u062D\u0631\u0635 \u0639\u0644\u0649 \u062A\u062F\u0641\u0642 \u0627\u0644\u0633\u0631\u062F \u0627\u0644\u0623\u062F\u0628\u064A \u0627\u0644\u0639\u0631\u0628\u064A \u0627\u0644\u0628\u0644\u064A\u063A \u0628\u062D\u064A\u062B \u062A\u0628\u062F\u0648 \u0627\u0644\u0639\u0628\u0627\u0631\u0627\u062A \u0637\u0628\u064A\u0639\u064A\u0629 \u0648\u062C\u0630\u0627\u0628\u0629 \u0648\u0631\u0641\u064A\u0639\u0629 \u0627\u0644\u0645\u0633\u062A\u0648\u0649 \u0648\u0645\u062A\u0633\u0642\u0629 \u0645\u0639 \u0633\u064A\u0627\u0642 \u0627\u0644\u0623\u062D\u062F\u0627\u062B \u062F\u0648\u0646 \u0646\u0634\u0627\u0632.]`;
+  const safeContents = normalizedContents.map((c) => ({
+    ...c,
+    parts: (c.parts || []).map((p) => ({
+      ...p,
+      text: p.text ? p.text + (c.role === "user" ? islamicInstruction : "") : p.text
+    }))
+  }));
+  const generationConfig = {
+    temperature: cleanConfig?.temperature ?? 0.7,
+    maxOutputTokens: cleanConfig?.maxOutputTokens ?? 8192,
+    ...cleanConfig
+  };
+  delete generationConfig.safetySettings;
+  const safetySettings = [
+    { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
+    { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
+    { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
+    { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_ONLY_HIGH" }
+  ];
+  let lastError = null;
+  for (const activeKey of availableKeys) {
+    try {
+      const result = await runTextWithModelDiscovery(activeKey, safeContents, {
+        preferredModel: model,
+        generationConfig,
+        safetySettings
+      });
+      const sanitizedText = sanitizeIslamicContent(result.text);
+      return res.json({
+        text: sanitizedText,
+        candidates: result.candidates,
+        modelUsed: result.modelUsed,
+        route: "text"
+      });
+    } catch (err) {
+      lastError = err;
+      const msg = (err?.message || "").toLowerCase();
+      req.log.warn({ err: err?.message }, "Gemini text generation failed on key");
+      if (userProvided && (msg.includes("api_key_invalid") || msg.includes("api key not valid"))) {
+        const formatted2 = formatGeminiError(err?.message || "");
+        return res.status(formatted2.status).json({ error: formatted2.error });
+      }
+    }
+  }
+  req.log.error({ err: lastError }, "Google Gemini text API error on all keys and models");
+  const formatted = formatGeminiError(lastError?.message || "Unknown error");
+  return res.status(formatted.status).json({ error: formatted.error });
+}
+router2.post("/gemini/text/generate", handleTextGenerate);
+router2.post("/gemini/generate", handleTextGenerate);
+async function handleSanitizeText(req, res) {
+  try {
+    const { text: text2, customApiKey } = req.body;
+    if (!text2 || typeof text2 !== "string") {
+      return res.json({ sanitizedText: text2 || "", modified: false });
+    }
+    if (!containsShirkOrProhibited(text2)) {
+      return res.json({ sanitizedText: text2, modified: false });
+    }
+    const directSanitized = sanitizeIslamicContent(text2);
+    const { keys } = resolveApiKeys(req, customApiKey, void 0, "text");
+    const apiKey = keys[0] || "";
+    if (apiKey && apiKey.length > 10) {
+      try {
+        const prompt = `\u0623\u0646\u062A \u0646\u0627\u0642\u062F \u0648\u0645\u062D\u0631\u0631 \u0623\u062F\u0628\u064A \u0648\u0631\u0648\u0627\u0626\u064A \u0645\u062D\u062A\u0631\u0641 \u0631\u0641\u064A\u0639 \u0627\u0644\u0645\u0633\u062A\u0648\u0649. \u0647\u062F\u0641\u0643 \u062A\u0646\u0642\u064A\u0629 \u0627\u0644\u0646\u0635 \u0627\u0644\u0631\u0648\u0627\u0626\u064A \u0627\u0644\u062A\u0627\u0644\u064A \u0645\u0646 \u0623\u064A \u0623\u0644\u0641\u0627\u0638 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0627\u062F\u0639\u0627\u0621\u0627\u062A \u0623\u0644\u0648\u0647\u064A\u0629 \u0623\u0648 \u0645\u0641\u0627\u0647\u064A\u0645 \u0645\u062E\u0627\u0644\u0641\u0629 \u0644\u0644\u0634\u0631\u064A\u0639\u0629 \u0627\u0644\u0625\u0633\u0644\u0627\u0645\u064A\u0629\u060C \u0645\u0639 \u0625\u0639\u0627\u062F\u0629 \u0643\u062A\u0627\u0628\u062A\u0647\u0627 \u0628\u0623\u0633\u0644\u0648\u0628 \u0623\u062F\u0628\u064A \u0628\u0644\u064A\u063A \u0645\u062A\u0646\u0627\u063A\u0645 \u0648\u0645\u062A\u0646\u0627\u0633\u0628 \u062A\u0645\u0627\u0645\u0627\u064B \u0645\u0639 \u0633\u064A\u0627\u0642 \u0627\u0644\u0645\u0634\u0647\u062F:
+1. \u0627\u0633\u062A\u0628\u062F\u0644 \u0623\u064A \u0630\u0643\u0631 \u0644\u0644\u0622\u0644\u0647\u0629 \u0627\u0644\u062E\u064A\u0627\u0644\u064A\u0629 \u0628\u0628\u062F\u064A\u0644 \u0623\u062F\u0628\u064A \u0641\u062E\u0645 \u064A\u0644\u0627\u0626\u0645 \u0627\u0644\u0633\u064A\u0627\u0642 \u0627\u0644\u062F\u0631\u0627\u0645\u064A:
+   - \u0641\u064A \u0642\u0648\u0649 \u0627\u0644\u0639\u0646\u0627\u0635\u0631 \u0648\u0627\u0644\u0645\u0639\u0627\u0631\u0643: (\u0633\u064A\u062F \u0627\u0644\u0631\u0639\u062F\u060C \u0639\u0627\u0647\u0644 \u0627\u0644\u0635\u0648\u0627\u0639\u0642\u060C \u0623\u0645\u064A\u0631 \u0627\u0644\u062D\u0631\u0628\u060C \u0628\u0637\u0644 \u0627\u0644\u0645\u0639\u0627\u0631\u0643\u060C \u062D\u0627\u0635\u062F \u0627\u0644\u0623\u0631\u0648\u0627\u062D\u060C \u0633\u064A\u062F \u0627\u0644\u0638\u0644\u0627\u0645\u060C \u0633\u0644\u0637\u0627\u0646 \u0627\u0644\u0636\u064A\u0627\u0621...).
+   - \u0641\u064A \u0627\u0644\u0643\u064A\u0627\u0646\u0627\u062A \u0648\u0627\u0644\u0623\u0639\u0631\u0627\u0642 \u0627\u0644\u0642\u062F\u064A\u0645\u0629: (\u0627\u0644\u062C\u0628\u0627\u0628\u0631\u0629 \u0627\u0644\u0642\u062F\u0627\u0645\u0649\u060C \u0627\u0644\u0623\u0633\u064A\u0627\u062F \u0627\u0644\u0623\u0648\u0627\u0626\u0644\u060C \u0627\u0644\u0643\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0623\u0633\u0637\u0648\u0631\u064A\u0629\u060C \u0639\u0635\u0631 \u0627\u0644\u0623\u0633\u0627\u0637\u064A\u0631\u060C \u0635\u0631\u062D \u0627\u0644\u0623\u062C\u062F\u0627\u062F\u060C \u0633\u0644\u0627\u0644\u0629 \u0627\u0644\u0623\u0628\u0637\u0627\u0644...).
+   - \u0641\u064A \u0627\u0644\u0642\u0633\u0645 \u0648\u0627\u0644\u062D\u0648\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u062A\u0639\u062C\u0628: (\u0628\u062D\u0642 \u0627\u0644\u0633\u0645\u0627\u0621\u060C \u0623\u0642\u0633\u0645 \u0628\u0634\u0631\u0641\u064A\u060C \u064A\u0627 \u0644\u0644\u0639\u062C\u0628\u060C \u0648\u064A\u062D\u0643...).
+   - \u0641\u064A \u0627\u0644\u0637\u0627\u0639\u0629 \u0648\u0627\u0644\u0648\u0644\u0627\u0621: \u0627\u0633\u062A\u0628\u062F\u0644 \u0627\u0644\u0633\u062C\u0648\u062F \u0648\u0627\u0644\u0639\u0628\u0627\u062F\u0629 \u0628\u0640 (\u0627\u0644\u0627\u0646\u062D\u0646\u0627\u0621 \u0625\u062C\u0644\u0627\u0644\u0627\u064B\u060C \u0627\u0644\u0648\u0644\u0627\u0621 \u0627\u0644\u0645\u0637\u0644\u0642\u060C \u0627\u0644\u062E\u0636\u0648\u0639 \u0644\u0633\u0644\u0637\u0627\u0646\u0647).
+2. \u0627\u062C\u0639\u0644 \u0627\u0644\u0635\u064A\u0627\u063A\u0629 \u0637\u0628\u064A\u0639\u064A\u0629 \u0648\u0633\u0644\u0633\u0629 \u0648\u0641\u0635\u064A\u062D\u0629\u060C \u0628\u062D\u064A\u062B \u062A\u0646\u0633\u062C\u0645 \u0628\u0633\u0644\u0627\u0633\u0629 \u0645\u0639 \u0627\u0644\u0633\u064A\u0627\u0642 \u0627\u0644\u0633\u0631\u062F\u064A \u0648\u0643\u0623\u0646 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 \u0643\u062A\u0628\u062A \u0647\u0643\u0630\u0627 \u0641\u064A \u0627\u0644\u0623\u0635\u0644 \u062F\u0648\u0646 \u0623\u064A \u0631\u0643\u0627\u0643\u0629.
+3. \u0644\u0627 \u062A\u063A\u064A\u0631 \u062D\u0628\u0643\u0629 \u0627\u0644\u0623\u062D\u062F\u0627\u062B \u0623\u0648 \u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0634\u062E\u0635\u064A\u0627\u062A\u060C \u0648\u0644\u0627 \u062A\u0636\u0641 \u0623\u064A \u0645\u0642\u062F\u0645\u0627\u062A \u0623\u0648 \u0647\u0648\u0627\u0645\u0634 \u0623\u0648 \u062A\u0639\u0644\u064A\u0642\u0627\u062A \u0645\u0646 \u0642\u0628\u0644\u0643. \u0623\u0639\u062F \u0627\u0644\u0646\u0635 \u0627\u0644\u0631\u0648\u0627\u0626\u064A \u0627\u0644\u0645\u0646\u0642\u0649 \u0641\u0642\u0637:
+
+${text2.substring(0, 8e3)}`;
+        const response = await runTextWithModelDiscovery(
+          apiKey,
+          [{ role: "user", parts: [{ text: prompt }] }],
+          { generationConfig: { temperature: 0.3 } }
+        );
+        if (response && response.text && response.text.trim()) {
+          const finalClean = sanitizeIslamicContent(response.text.trim());
+          return res.json({ sanitizedText: finalClean, modified: true, method: "ai", route: "text" });
+        }
+      } catch (aiErr) {
+        req.log.warn({ err: aiErr?.message }, "AI sanitize rewrite failed, using deterministic sanitizer");
+      }
+    }
+    return res.json({ sanitizedText: directSanitized, modified: true, method: "regex", route: "text" });
+  } catch (err) {
+    req.log.error(err);
+    res.status(500).json({ error: err.message });
+  }
+}
+router2.post("/gemini/text/sanitize", handleSanitizeText);
+router2.post("/gemini/sanitize", handleSanitizeText);
+var gemini_default = router2;
+
+// api-server/src/routes/geminiImages.ts
+var import_express3 = require("express");
+var router3 = (0, import_express3.Router)();
 function stripDiffusionNegations(prompt) {
-  return (prompt || "").replace(/\b(?:no|zero|without|never|free of|empty of|avoid)\s+(?:any\s+)?(?:humans?|people|persons?|men|women|boys?|girls?|child(?:ren)?|faces?|eyes?|hands?|silhouettes?|figures?|animals?|birds?|insects?|dragons?|monsters?|creatures?|statues?|idols?|cross(?:es)?|symbols?|text|letters?|watermarks?)\b/gi, "").replace(/\b(?:nobody|uninhabited)\b/gi, "deserted").replace(/,\s*,+/g, ",").replace(/\s{2,}/g, " ").replace(/^[,\s]+|[,\s]+$/g, "").trim();
+  return (prompt || "").replace(
+    /\b(?:no|zero|without|never|free of|empty of|avoid)\s+(?:any\s+)?(?:humans?|people|persons?|men|women|boys?|girls?|child(?:ren)?|faces?|eyes?|hands?|silhouettes?|figures?|animals?|birds?|insects?|dragons?|monsters?|creatures?|statues?|idols?|cross(?:es)?|symbols?|text|letters?|watermarks?)\b/gi,
+    ""
+  ).replace(/\b(?:nobody|uninhabited)\b/gi, "deserted").replace(/,\s*,+/g, ",").replace(/\s{2,}/g, " ").replace(/^[,\s]+|[,\s]+$/g, "").trim();
 }
 async function fetchFluxSchnellRealImage(prompt) {
   const cleanPrompt = stripDiffusionNegations(prompt).slice(0, 650);
@@ -1248,7 +1475,7 @@ async function fetchFluxSchnellRealImage(prompt) {
 }
 async function fetchPollinationsRealImage(prompt, seedOffset = 0) {
   const seed = Math.floor(Date.now() % 1e5) + seedOffset;
-  const cleanPrompt = prompt.slice(0, 650);
+  const cleanPrompt = stripDiffusionNegations(prompt).slice(0, 650);
   const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=768&height=1024&model=flux&nologo=true&seed=${seed}`;
   const tryOnce = async () => {
     const controller = new AbortController();
@@ -1290,162 +1517,55 @@ async function fetchPollinationsRealImage(prompt, seedOffset = 0) {
   }
   return first;
 }
-async function runTextWithModelDiscovery(apiKey, contents, opts) {
-  const discovered = await discoverModelsForKey(apiKey);
-  const pref = opts?.preferredModel ? stripModelPrefix(opts.preferredModel) : "";
-  const ordered = [
-    ...pref && discovered.textModels.includes(pref) ? [pref] : [],
-    ...discovered.textModels
-  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
-  let firstQuotaErr = null;
-  let lastErr = null;
-  for (const currentModel of ordered.slice(0, 12)) {
-    try {
-      const res = await callGeminiGenerateContentREST(
-        apiKey,
-        currentModel,
-        contents,
-        opts?.generationConfig,
-        opts?.safetySettings
-      );
-      if (res.text && res.text.trim()) {
-        return { text: res.text, candidates: res.candidates, modelUsed: currentModel };
-      }
-    } catch (err) {
-      lastErr = err;
-      const msg = (err?.message || "").toLowerCase();
-      if (msg.includes("api_key_invalid") || msg.includes("api key not valid")) {
-        throw err;
-      }
-      if (!firstQuotaErr && (err?.statusCode === 429 || msg.includes("quota"))) {
-        firstQuotaErr = err;
-      }
-    }
-  }
-  throw lastErr || firstQuotaErr || new Error("No working Gemini text model found for this API key");
-}
-function containsDisallowedVisualRequest(text2) {
-  if (!text2 || typeof text2 !== "string") return null;
-  const lower = text2.toLowerCase();
-  const livingBeingAr = /(?:إنسان|انسان|بشر|رجل|امرأة|امراة|فتاة|بنت|ولد|شاب|طفل|طفلة|وجه|عيون|عينان|شخصية|أشخاص|اشخاص|أبطال|محارب|فارس|ملك|ملكة|أمير|أميرة|ساحر|ساحرة|حيوان|طير|طائر|طيور|نسر|صقر|غراب|بومة|أسد|نمر|ذئب|ثعلب|حصان|خيل|قطة|قط|كلب|تنين|وحش|كائن|شبح|ملاك|ملائكة|شيطان|عفريت|جن|جني|هيكل عظمي|جمجمة|تمثال)/u;
-  const livingBeingEn = /\b(human|person|people|man|men|woman|women|girl|boy|child|kid|portrait|face|eyes|hand|hands|body|silhouette of a person|warrior|knight|king|queen|prince|princess|wizard|witch|animal|bird|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|cat|dog|dragon|monster|creature|angel|demon|ghost|skull|skeleton|statue|character figure)\b/i;
-  if (livingBeingAr.test(text2) || livingBeingEn.test(lower)) {
-    return "\u26D4 \u0645\u0645\u0646\u0648\u0639 \u062A\u0648\u0644\u064A\u062F \u0623\u063A\u0644\u0641\u0629 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D (\u0623\u0634\u062E\u0627\u0635\u060C \u0648\u062C\u0648\u0647\u060C \u0639\u064A\u0648\u0646\u060C \u062D\u064A\u0648\u0627\u0646\u0627\u062A\u060C \u0637\u064A\u0648\u0631\u060C \u0623\u0648 \u0643\u0627\u0626\u0646\u0627\u062A \u062D\u064A\u0629). \u064A\u0631\u062C\u0649 \u0648\u0635\u0641 \u0645\u0634\u0647\u062F \u0637\u0628\u064A\u0639\u064A \u0623\u0648 \u0645\u0639\u0645\u0627\u0631\u064A \u0623\u0648 \u0631\u0645\u0632\u064A \u062E\u0627\u0644\u064D \u0645\u0646 \u0627\u0644\u0643\u0627\u0626\u0646\u0627\u062A \u0627\u0644\u062D\u064A\u0629.";
-  }
-  const shirkOrMockeryAr = /(?:صنم|أصنام|وثن|أوثان|إله|آلهة|الهة|تأليه|ألوهية|صليب|طلاسم|شعوذة|طقوس سحر|استهزاء|سخرية|إساءة|قرآن ممزق|مسجد محترق)/u;
-  const shirkOrMockeryEn = /\b(idol|idols|pagan|god|gods|goddess|deity|crucifix|cross symbol|pentagram|occult|satanic|witchcraft ritual|mockery of religion|blasphemy)\b/i;
-  if (shirkOrMockeryAr.test(text2) || shirkOrMockeryEn.test(lower) || containsShirkOrProhibited(text2)) {
-    return "\u26D4 \u0645\u0645\u0646\u0648\u0639 \u062A\u0648\u0644\u064A\u062F \u0623\u063A\u0644\u0641\u0629 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0631\u0645\u0648\u0632 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0648\u062B\u0646\u064A\u0629 \u0623\u0648 \u0627\u0633\u062A\u0647\u0632\u0627\u0621 \u0628\u0627\u0644\u062F\u064A\u0646. \u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0648\u0635\u0641 \u0623\u062F\u0628\u064A \u0645\u062A\u0648\u0627\u0641\u0642 \u0645\u0639 \u0627\u0644\u0642\u064A\u0645 \u0627\u0644\u0625\u0633\u0644\u0627\u0645\u064A\u0629.";
-  }
-  return null;
-}
-router2.post("/gemini/verify-key", async (req, res) => {
+router3.post("/gemini/images/verify", async (req, res) => {
   try {
-    const bodyKey = req.body?.apiKey || "";
-    const { keys } = resolveApiKeys(req, bodyKey);
+    const bodyKey = req.body?.apiKey || req.body?.userApiKey || "";
+    const { keys } = resolveApiKeys(req, bodyKey, void 0, "image");
     if (keys.length === 0) {
-      res.status(400).json({ valid: false, error: "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0623\u0648\u0644\u0627\u064B" });
-      return;
+      return res.status(400).json({ valid: false, route: "images", error: "\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0623\u0648\u0644\u0627\u064B" });
     }
     const activeKey = keys[0];
-    modelDiscoveryCache.delete(keyCacheId(activeKey));
-    const listed = await fetchGoogleModelsList(activeKey);
-    if (!listed.ok) {
-      const formatted = formatGeminiError(listed.errorDetail || `HTTP ${listed.status}`);
-      return res.status(formatted.status).json({ valid: false, error: formatted.error });
-    }
-    const result = await runTextWithModelDiscovery(
-      activeKey,
-      [{ role: "user", parts: [{ text: "Reply with OK" }] }],
-      { generationConfig: { maxOutputTokens: 16, temperature: 0 } }
-    );
-    return res.json({
-      valid: true,
-      modelUsed: result.modelUsed,
-      message: `\u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0648\u062A\u0641\u0639\u064A\u0644\u0647 \u0628\u0646\u062C\u0627\u062D! \u062C\u0645\u064A\u0639 \u0645\u064A\u0632\u0627\u062A \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0648\u062A\u0635\u0645\u064A\u0645 \u0627\u0644\u0623\u063A\u0644\u0641\u0629 \u062C\u0627\u0647\u0632\u0629 (${result.modelUsed}) \u2713`
-    });
-  } catch (err) {
-    const formatted = formatGeminiError(err?.message || "Invalid key");
-    return res.status(formatted.status).json({ valid: false, error: formatted.error });
-  }
-});
-router2.post("/gemini/generate", async (req, res) => {
-  const { model = "gemini-2.5-flash", contents, config, userApiKey: topLevelUserKey } = req.body;
-  if (!contents) {
-    res.status(400).json({ error: "\u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0637\u0644\u0628 (contents) \u0645\u0637\u0644\u0648\u0628" });
-    return;
-  }
-  const normalizedContents = typeof contents === "string" ? [{ role: "user", parts: [{ text: contents }] }] : contents;
-  if (!Array.isArray(normalizedContents)) {
-    res.status(400).json({ error: "\u0635\u064A\u063A\u0629 \u0627\u0644\u0637\u0644\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629" });
-    return;
-  }
-  const { userApiKey: configUserKey, ...cleanConfig } = config || {};
-  const { keys: availableKeys, userProvided } = resolveApiKeys(
-    req,
-    topLevelUserKey,
-    typeof configUserKey === "string" ? configUserKey : void 0
-  );
-  if (availableKeys.length === 0) {
-    res.status(400).json({
-      error: "\u26A0\uFE0F \u0644\u0645 \u064A\u062A\u0645 \u0627\u0644\u0639\u062B\u0648\u0631 \u0639\u0644\u0649 \u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0648\u062C\u0647 \u0625\u0644\u0649 \u0635\u0641\u062D\u0629 \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB \u0648\u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0627\u0644\u062E\u0627\u0635 \u0628\u0643 \u0645\u0646 Google AI Studio \u0648\u062A\u0641\u0639\u064A\u0644\u0647."
-    });
-    return;
-  }
-  const islamicInstruction = `
-
-[\u0625\u0631\u0634\u0627\u062F \u0623\u062F\u0628\u064A \u0648\u0623\u0633\u0644\u0648\u0628\u064A \u0625\u0644\u0632\u0627\u0645\u064A \u0644\u0644\u0633\u064A\u0627\u0642:
-- \u064A\u064F\u0645\u0646\u0639 \u0645\u0646\u0639\u0627\u064B \u0628\u0627\u062A\u0627\u064B \u0630\u0643\u0631 \u0623\u064A \u0623\u0644\u0641\u0627\u0638 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0622\u0644\u0647\u0629 \u0628\u0627\u0637\u0644\u0629 \u0623\u0648 \u0627\u062F\u0639\u0627\u0621\u0627\u062A \u0623\u0644\u0648\u0647\u064A\u0629 \u0644\u0644\u0643\u0627\u0626\u0646\u0627\u062A \u0625\u0637\u0644\u0627\u0642\u0627\u064B \u0623\u0648 \u0623\u064A \u0627\u0633\u062A\u0647\u0632\u0627\u0621 \u0628\u0627\u0644\u062F\u064A\u0646.
-- \u0627\u062C\u0639\u0644 \u0627\u0644\u062A\u0639\u0628\u064A\u0631\u0627\u062A \u0645\u062A\u0646\u0627\u063A\u0645\u0629 \u062A\u0645\u0627\u0645\u0627\u064B \u0645\u0639 \u0633\u064A\u0627\u0642 \u0627\u0644\u0645\u0634\u0647\u062F \u0648\u0623\u0633\u0644\u0648\u0628 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 \u0627\u0644\u0641\u0635\u064A\u062D \u0648\u0627\u0644\u0645\u0644\u062D\u0645\u064A:
-  * \u0641\u064A \u0627\u0644\u0642\u0648\u0649 \u0648\u0627\u0644\u0639\u0646\u0627\u0635\u0631 \u0648\u0627\u0644\u0645\u0639\u0627\u0631\u0643: \u0627\u0633\u062A\u062E\u062F\u0645 \u0623\u0644\u0642\u0627\u0628\u0627\u064B \u0641\u062E\u0645\u0629 \u0645\u062A\u0633\u0642\u0629 \u0645\u062B\u0644 (\u0633\u064A\u062F \u0627\u0644\u0631\u0639\u062F / \u0639\u0627\u0647\u0644 \u0627\u0644\u0635\u0648\u0627\u0639\u0642 / \u0623\u0645\u064A\u0631 \u0627\u0644\u062D\u0631\u0628 / \u0633\u064A\u062F \u0627\u0644\u0646\u0635\u0627\u0644 / \u062D\u0627\u0635\u062F \u0627\u0644\u0623\u0631\u0648\u0627\u062D / \u0633\u064A\u062F \u0627\u0644\u0623\u0639\u0645\u0627\u0642 / \u0633\u0644\u0637\u0627\u0646 \u0627\u0644\u0631\u064A\u0627\u062D) \u0628\u062F\u0644\u0627\u064B \u0645\u0646 (\u0625\u0644\u0647 \u0643\u0630\u0627).
-  * \u0641\u064A \u0627\u0644\u0623\u0639\u0631\u0627\u0642 \u0627\u0644\u0642\u062F\u064A\u0645\u0629 \u0648\u0627\u0644\u0623\u0632\u0645\u0646\u0629: \u0627\u0633\u062A\u062E\u062F\u0645 (\u0627\u0644\u062C\u0628\u0627\u0628\u0631\u0629 \u0627\u0644\u0642\u062F\u0627\u0645\u0649 / \u0627\u0644\u0643\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0623\u0632\u0644\u064A\u0629 / \u0627\u0644\u0623\u0633\u064A\u0627\u062F \u0627\u0644\u0623\u0648\u0627\u0626\u0644 / \u0639\u0647\u062F \u0627\u0644\u0623\u0633\u0627\u0637\u064A\u0631 / \u0635\u0631\u062D \u0627\u0644\u0623\u062C\u062F\u0627\u062F / \u0633\u0644\u0627\u0644\u0629 \u0627\u0644\u0646\u0628\u0644\u0627\u0621) \u0628\u062F\u0644\u0627\u064B \u0645\u0646 (\u0627\u0644\u0622\u0644\u0647\u0629 / \u0623\u0646\u0635\u0627\u0641 \u0622\u0644\u0647\u0629 / \u0645\u0639\u0628\u062F \u0627\u0644\u0622\u0644\u0647\u0629 / \u0639\u0635\u0631 \u0627\u0644\u0622\u0644\u0647\u0629).
-  * \u0641\u064A \u0627\u0644\u062D\u0648\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u0642\u0633\u0645: \u0627\u0633\u062A\u062E\u062F\u0645 (\u0628\u062D\u0642 \u0627\u0644\u0633\u0645\u0627\u0621! / \u0623\u0642\u0633\u0645 \u0628\u0634\u0631\u0641\u064A / \u0648\u064A\u062D\u0643! / \u064A\u0627 \u0644\u0644\u0647\u0648\u0644!) \u0628\u062F\u0644\u0627\u064B \u0645\u0646 \u0627\u0644\u0627\u0633\u062A\u0642\u0633\u0627\u0645 \u0628\u0627\u0644\u0622\u0644\u0647\u0629.
-  * \u0641\u064A \u0627\u0644\u062E\u0636\u0648\u0639 \u0648\u0627\u0644\u062A\u0639\u0638\u064A\u0645: \u0627\u062C\u0639\u0644 \u0627\u0644\u0645\u0634\u0627\u0639\u0631 \u062A\u0639\u0638\u064A\u0645\u0627\u064B \u0648\u0625\u062C\u0644\u0627\u0644\u0627\u064B \u0623\u0648 \u0648\u0644\u0627\u0621\u064B \u0648\u0637\u0627\u0639\u0629 \u0644\u0633\u0644\u0637\u0627\u0646 \u0627\u0644\u0642\u0627\u0626\u062F \u0623\u0648 \u0627\u0644\u062C\u0628\u0627\u0631\u060C \u0648\u062A\u062C\u0646\u0628 \u0623\u0644\u0641\u0627\u0638 \u0627\u0644\u0639\u0628\u0627\u062F\u0629 \u0648\u0627\u0644\u0633\u062C\u0648\u062F \u0644\u0644\u0643\u0627\u0626\u0646\u0627\u062A.
-  * \u0627\u062D\u0631\u0635 \u0639\u0644\u0649 \u062A\u062F\u0641\u0642 \u0627\u0644\u0633\u0631\u062F \u0627\u0644\u0623\u062F\u0628\u064A \u0627\u0644\u0639\u0631\u0628\u064A \u0627\u0644\u0628\u0644\u064A\u063A \u0628\u062D\u064A\u062B \u062A\u0628\u062F\u0648 \u0627\u0644\u0639\u0628\u0627\u0631\u0627\u062A \u0637\u0628\u064A\u0639\u064A\u0629 \u0648\u062C\u0630\u0627\u0628\u0629 \u0648\u0631\u0641\u064A\u0639\u0629 \u0627\u0644\u0645\u0633\u062A\u0648\u0649 \u0648\u0645\u062A\u0633\u0642\u0629 \u0645\u0639 \u0633\u064A\u0627\u0642 \u0627\u0644\u0623\u062D\u062F\u0627\u062B \u062F\u0648\u0646 \u0646\u0634\u0627\u0632.]`;
-  const safeContents = normalizedContents.map((c) => ({
-    ...c,
-    parts: (c.parts || []).map((p) => ({
-      ...p,
-      text: p.text ? p.text + (c.role === "user" ? islamicInstruction : "") : p.text
-    }))
-  }));
-  const generationConfig = {
-    temperature: cleanConfig?.temperature ?? 0.7,
-    maxOutputTokens: cleanConfig?.maxOutputTokens ?? 8192,
-    ...cleanConfig
-  };
-  delete generationConfig.safetySettings;
-  const safetySettings = [
-    { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-    { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-    { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-    { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_ONLY_HIGH" }
-  ];
-  let lastError = null;
-  for (const activeKey of availableKeys) {
-    try {
-      const result = await runTextWithModelDiscovery(activeKey, safeContents, {
-        preferredModel: model,
-        generationConfig,
-        safetySettings
-      });
-      const sanitizedText = sanitizeIslamicContent(result.text);
-      return res.json({ text: sanitizedText, candidates: result.candidates, modelUsed: result.modelUsed });
-    } catch (err) {
-      lastError = err;
-      const msg = (err?.message || "").toLowerCase();
-      req.log.warn({ err: err?.message }, "Gemini generation failed on key");
-      if (userProvided && (msg.includes("api_key_invalid") || msg.includes("api key not valid"))) {
-        const formatted2 = formatGeminiError(err?.message || "");
-        return res.status(formatted2.status).json({ error: formatted2.error });
+    clearModelCacheForKey(activeKey);
+    const discovered = await discoverModelsForKey(activeKey);
+    let googleNativeImageSupported = false;
+    let googleImageModel = null;
+    if (discovered.imageContentModels.length > 0) {
+      const candidateModel = discovered.imageContentModels[0];
+      try {
+        const probe = await callGeminiGenerateContentREST(
+          activeKey,
+          candidateModel,
+          [{ role: "user", parts: [{ text: "Simple golden lantern on dark background" }] }],
+          { responseModalities: ["IMAGE"] }
+        );
+        if (extractInlineImageFromParts(probe.parts)) {
+          googleNativeImageSupported = true;
+          googleImageModel = candidateModel;
+        }
+      } catch {
+        googleNativeImageSupported = false;
       }
     }
+    const visionCheck = await runTextWithModelDiscovery(
+      activeKey,
+      [{ role: "user", parts: [{ text: "Reply OK" }] }],
+      { generationConfig: { maxOutputTokens: 12, temperature: 0 } }
+    );
+    const engine = googleNativeImageSupported ? googleImageModel : `flux.1-schnell+${visionCheck.modelUsed}`;
+    return res.json({
+      valid: true,
+      route: "images",
+      googleNativeImageSupported,
+      visionModel: visionCheck.modelUsed,
+      imageEngine: engine,
+      message: googleNativeImageSupported ? `\u062A\u0645 \u062A\u0641\u0639\u064A\u0644 \u0645\u0633\u0627\u0631 \u0627\u0644\u0635\u0648\u0631 \u0639\u0628\u0631 Google (${googleImageModel}) \u2713` : `\u062A\u0645 \u062A\u0641\u0639\u064A\u0644 \u0645\u0633\u0627\u0631 \u0627\u0644\u0635\u0648\u0631 \u0648\u0627\u0644\u0623\u063A\u0644\u0641\u0629 \u0628\u0646\u062C\u0627\u062D (${engine}) \u2713`
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err?.message || "Invalid key", "image");
+    return res.status(formatted.status).json({ valid: false, route: "images", error: formatted.error });
   }
-  req.log.error({ err: lastError }, "Google Gemini API error on all keys and models");
-  const formatted = formatGeminiError(lastError?.message || "Unknown error");
-  return res.status(formatted.status).json({ error: formatted.error });
 });
-router2.post("/gemini/generate-cover", async (req, res) => {
+async function handleGenerateCover(req, res) {
   try {
     const {
       title = "",
@@ -1463,7 +1583,7 @@ router2.post("/gemini/generate-cover", async (req, res) => {
     if (!cleanDesc || cleanDesc.length < 3) {
       return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0648\u0635\u0641 \u0644\u0644\u063A\u0644\u0627\u0641 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0644\u064A\u0642\u0648\u0645 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0628\u062A\u0635\u0645\u064A\u0645\u0647." });
     }
-    const { keys } = resolveApiKeys(req, bodyKey);
+    const { keys } = resolveApiKeys(req, bodyKey, void 0, "image");
     if (keys.length === 0) {
       return res.status(400).json({
         error: "\u26A0\uFE0F \u0644\u062A\u0648\u0644\u064A\u062F \u063A\u0644\u0627\u0641 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A\u060C \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0648\u062C\u0647 \u0625\u0644\u0649 \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB \u0648\u0625\u062F\u062E\u0627\u0644 \u0645\u0641\u062A\u0627\u062D Google Gemini \u0627\u0644\u062E\u0627\u0635 \u0628\u0643 \u0645\u0646 Google AI Studio \u0648\u062A\u0641\u0639\u064A\u0644\u0647."
@@ -1533,7 +1653,7 @@ Respond with valid JSON ONLY:
               role: "user",
               parts: [
                 {
-                  text: `Translate this book cover visual description into one concise, vivid English prompt (under 55 words) for a stylized digital oil painting literary book cover illustration (NOT a photograph). Keep EVERY specific inanimate object/place mentioned, NO humans/animals/birds, NO text: "${cleanDesc}"`
+                  text: `Translate this book cover visual description into one concise, vivid English prompt (under 55 words) for a stylized digital oil painting literary book cover illustration (NOT a photograph). Keep EVERY specific inanimate object/place mentioned using purely positive inanimate framing: "${cleanDesc}"`
                 }
               ]
             }
@@ -1632,13 +1752,15 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
     };
     const googleGenerated = await tryGenerateWithGoogleImageModels(geminiImagePrompt);
     if (googleGenerated) {
-      let check = await verifyGeneratedCoverSafe(googleGenerated.mimeType, googleGenerated.data);
+      const check = await verifyGeneratedCoverSafe(googleGenerated.mimeType, googleGenerated.data);
       if (check.safe) {
         return res.json({
           imageDataUrl: `data:${googleGenerated.mimeType};base64,${googleGenerated.data}`,
           needsTitleOverlay: false,
+          trimBottomWatermark: false,
           promptUsed: geminiImagePrompt,
-          modelUsed: googleGenerated.modelUsed
+          modelUsed: googleGenerated.modelUsed,
+          route: "images"
         });
       }
       const ultraSafeGoogle = await tryGenerateWithGoogleImageModels(
@@ -1650,8 +1772,10 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
           return res.json({
             imageDataUrl: `data:${ultraSafeGoogle.mimeType};base64,${ultraSafeGoogle.data}`,
             needsTitleOverlay: false,
+            trimBottomWatermark: false,
             promptUsed: geminiImagePrompt,
-            modelUsed: ultraSafeGoogle.modelUsed
+            modelUsed: ultraSafeGoogle.modelUsed,
+            route: "images"
           });
         }
       }
@@ -1662,7 +1786,7 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
     }
     const fluxImage = await fetchFluxSchnellRealImage(backgroundScenePrompt);
     if (fluxImage) {
-      let visionCheck2 = await verifyGeneratedCoverSafe(fluxImage.mimeType, fluxImage.data);
+      const visionCheck2 = await verifyGeneratedCoverSafe(fluxImage.mimeType, fluxImage.data);
       if (!visionCheck2.safe) {
         const retryPureLandscape = await fetchFluxSchnellRealImage(
           `Stylized digital oil painting book cover illustration of a deserted glowing lantern beside ancient stone archways under starry misty sky, painterly fantasy art, pure architectural still life, unoccupied, silent landscape`
@@ -1676,7 +1800,8 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
               trimBottomWatermark: false,
               title: cleanTitle,
               promptUsed: backgroundScenePrompt,
-              modelUsed: "flux.1-schnell+gemini-vision"
+              modelUsed: "flux.1-schnell+gemini-vision",
+              route: "images"
             });
           }
         }
@@ -1691,7 +1816,8 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
         trimBottomWatermark: false,
         title: cleanTitle,
         promptUsed: backgroundScenePrompt,
-        modelUsed: "flux.1-schnell+gemini-vision"
+        modelUsed: "flux.1-schnell+gemini-vision",
+        route: "images"
       });
     }
     const aiRasterResult = await fetchPollinationsRealImage(backgroundScenePrompt, 0);
@@ -1703,7 +1829,8 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
           trimBottomWatermark: true,
           title: cleanTitle,
           promptUsed: backgroundScenePrompt,
-          modelUsed: "gemini-art-director+client-flux"
+          modelUsed: "gemini-art-director+client-flux",
+          route: "images"
         });
       }
       if (aiRasterResult.retryAfterSeconds) {
@@ -1730,20 +1857,23 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
       trimBottomWatermark: true,
       title: cleanTitle,
       promptUsed: backgroundScenePrompt,
-      modelUsed: "ai-flux+gemini-vision"
+      modelUsed: "ai-flux+gemini-vision",
+      route: "images"
     });
   } catch (err) {
     req.log.error({ err }, "Generate real cover failed");
     const formatted = formatGeminiError(err?.message || String(err || "Unknown error"), "image");
     return res.status(formatted.status).json({ error: formatted.error });
   }
-});
-router2.post("/gemini/audit-cover", async (req, res) => {
+}
+router3.post("/gemini/images/generate-cover", handleGenerateCover);
+router3.post("/gemini/generate-cover", handleGenerateCover);
+async function handleAuditCover(req, res) {
   try {
     const { imageBase64 = "", mimeType = "image/jpeg", userApiKey: bodyKey } = req.body;
-    const { keys } = resolveApiKeys(req, bodyKey);
+    const { keys } = resolveApiKeys(req, bodyKey, void 0, "image");
     if (keys.length === 0 || !imageBase64) {
-      return res.json({ safe: true });
+      return res.json({ safe: true, route: "images" });
     }
     const cleanB64 = imageBase64.includes(",") ? imageBase64.split(",")[1] : imageBase64;
     const auditResp = await runTextWithModelDiscovery(
@@ -1770,65 +1900,26 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
     const parsedAudit = parseJsonLoose(auditResp.text || "");
     return res.json({
       safe: parsedAudit?.safe !== false,
-      reason: parsedAudit?.reason
+      reason: parsedAudit?.reason,
+      route: "images"
     });
   } catch {
-    return res.json({ safe: true });
+    return res.json({ safe: true, route: "images" });
   }
-});
-router2.post("/gemini/sanitize", async (req, res) => {
-  try {
-    const { text: text2, customApiKey } = req.body;
-    if (!text2 || typeof text2 !== "string") {
-      return res.json({ sanitizedText: text2 || "", modified: false });
-    }
-    if (!containsShirkOrProhibited(text2)) {
-      return res.json({ sanitizedText: text2, modified: false });
-    }
-    const directSanitized = sanitizeIslamicContent(text2);
-    const { keys } = resolveApiKeys(req, customApiKey);
-    const apiKey = keys[0] || "";
-    if (apiKey && apiKey.length > 10) {
-      try {
-        const prompt = `\u0623\u0646\u062A \u0646\u0627\u0642\u062F \u0648\u0645\u062D\u0631\u0631 \u0623\u062F\u0628\u064A \u0648\u0631\u0648\u0627\u0626\u064A \u0645\u062D\u062A\u0631\u0641 \u0631\u0641\u064A\u0639 \u0627\u0644\u0645\u0633\u062A\u0648\u0649. \u0647\u062F\u0641\u0643 \u062A\u0646\u0642\u064A\u0629 \u0627\u0644\u0646\u0635 \u0627\u0644\u0631\u0648\u0627\u0626\u064A \u0627\u0644\u062A\u0627\u0644\u064A \u0645\u0646 \u0623\u064A \u0623\u0644\u0641\u0627\u0638 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0627\u062F\u0639\u0627\u0621\u0627\u062A \u0623\u0644\u0648\u0647\u064A\u0629 \u0623\u0648 \u0645\u0641\u0627\u0647\u064A\u0645 \u0645\u062E\u0627\u0644\u0641\u0629 \u0644\u0644\u0634\u0631\u064A\u0639\u0629 \u0627\u0644\u0625\u0633\u0644\u0627\u0645\u064A\u0629\u060C \u0645\u0639 \u0625\u0639\u0627\u062F\u0629 \u0643\u062A\u0627\u0628\u062A\u0647\u0627 \u0628\u0623\u0633\u0644\u0648\u0628 \u0623\u062F\u0628\u064A \u0628\u0644\u064A\u063A \u0645\u062A\u0646\u0627\u063A\u0645 \u0648\u0645\u062A\u0646\u0627\u0633\u0628 \u062A\u0645\u0627\u0645\u0627\u064B \u0645\u0639 \u0633\u064A\u0627\u0642 \u0627\u0644\u0645\u0634\u0647\u062F:
-1. \u0627\u0633\u062A\u0628\u062F\u0644 \u0623\u064A \u0630\u0643\u0631 \u0644\u0644\u0622\u0644\u0647\u0629 \u0627\u0644\u062E\u064A\u0627\u0644\u064A\u0629 \u0628\u0628\u062F\u064A\u0644 \u0623\u062F\u0628\u064A \u0641\u062E\u0645 \u064A\u0644\u0627\u0626\u0645 \u0627\u0644\u0633\u064A\u0627\u0642 \u0627\u0644\u062F\u0631\u0627\u0645\u064A:
-   - \u0641\u064A \u0642\u0648\u0649 \u0627\u0644\u0639\u0646\u0627\u0635\u0631 \u0648\u0627\u0644\u0645\u0639\u0627\u0631\u0643: (\u0633\u064A\u062F \u0627\u0644\u0631\u0639\u062F\u060C \u0639\u0627\u0647\u0644 \u0627\u0644\u0635\u0648\u0627\u0639\u0642\u060C \u0623\u0645\u064A\u0631 \u0627\u0644\u062D\u0631\u0628\u060C \u0628\u0637\u0644 \u0627\u0644\u0645\u0639\u0627\u0631\u0643\u060C \u062D\u0627\u0635\u062F \u0627\u0644\u0623\u0631\u0648\u0627\u062D\u060C \u0633\u064A\u062F \u0627\u0644\u0638\u0644\u0627\u0645\u060C \u0633\u0644\u0637\u0627\u0646 \u0627\u0644\u0636\u064A\u0627\u0621...).
-   - \u0641\u064A \u0627\u0644\u0643\u064A\u0627\u0646\u0627\u062A \u0648\u0627\u0644\u0623\u0639\u0631\u0627\u0642 \u0627\u0644\u0642\u062F\u064A\u0645\u0629: (\u0627\u0644\u062C\u0628\u0627\u0628\u0631\u0629 \u0627\u0644\u0642\u062F\u0627\u0645\u0649\u060C \u0627\u0644\u0623\u0633\u064A\u0627\u062F \u0627\u0644\u0623\u0648\u0627\u0626\u0644\u060C \u0627\u0644\u0643\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0623\u0633\u0637\u0648\u0631\u064A\u0629\u060C \u0639\u0635\u0631 \u0627\u0644\u0623\u0633\u0627\u0637\u064A\u0631\u060C \u0635\u0631\u062D \u0627\u0644\u0623\u062C\u062F\u0627\u062F\u060C \u0633\u0644\u0627\u0644\u0629 \u0627\u0644\u0623\u0628\u0637\u0627\u0644...).
-   - \u0641\u064A \u0627\u0644\u0642\u0633\u0645 \u0648\u0627\u0644\u062D\u0648\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u062A\u0639\u062C\u0628: (\u0628\u062D\u0642 \u0627\u0644\u0633\u0645\u0627\u0621\u060C \u0623\u0642\u0633\u0645 \u0628\u0634\u0631\u0641\u064A\u060C \u064A\u0627 \u0644\u0644\u0639\u062C\u0628\u060C \u0648\u064A\u062D\u0643...).
-   - \u0641\u064A \u0627\u0644\u0637\u0627\u0639\u0629 \u0648\u0627\u0644\u0648\u0644\u0627\u0621: \u0627\u0633\u062A\u0628\u062F\u0644 \u0627\u0644\u0633\u062C\u0648\u062F \u0648\u0627\u0644\u0639\u0628\u0627\u062F\u0629 \u0628\u0640 (\u0627\u0644\u0627\u0646\u062D\u0646\u0627\u0621 \u0625\u062C\u0644\u0627\u0644\u0627\u064B\u060C \u0627\u0644\u0648\u0644\u0627\u0621 \u0627\u0644\u0645\u0637\u0644\u0642\u060C \u0627\u0644\u062E\u0636\u0648\u0639 \u0644\u0633\u0644\u0637\u0627\u0646\u0647).
-2. \u0627\u062C\u0639\u0644 \u0627\u0644\u0635\u064A\u0627\u063A\u0629 \u0637\u0628\u064A\u0639\u064A\u0629 \u0648\u0633\u0644\u0633\u0629 \u0648\u0641\u0635\u064A\u062D\u0629\u060C \u0628\u062D\u064A\u062B \u062A\u0646\u0633\u062C\u0645 \u0628\u0633\u0644\u0627\u0633\u0629 \u0645\u0639 \u0627\u0644\u0633\u064A\u0627\u0642 \u0627\u0644\u0633\u0631\u062F\u064A \u0648\u0643\u0623\u0646 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 \u0643\u062A\u0628\u062A \u0647\u0643\u0630\u0627 \u0641\u064A \u0627\u0644\u0623\u0635\u0644 \u062F\u0648\u0646 \u0623\u064A \u0631\u0643\u0627\u0643\u0629.
-3. \u0644\u0627 \u062A\u063A\u064A\u0631 \u062D\u0628\u0643\u0629 \u0627\u0644\u0623\u062D\u062F\u0627\u062B \u0623\u0648 \u0623\u0633\u0645\u0627\u0621 \u0627\u0644\u0634\u062E\u0635\u064A\u0627\u062A\u060C \u0648\u0644\u0627 \u062A\u0636\u0641 \u0623\u064A \u0645\u0642\u062F\u0645\u0627\u062A \u0623\u0648 \u0647\u0648\u0627\u0645\u0634 \u0623\u0648 \u062A\u0639\u0644\u064A\u0642\u0627\u062A \u0645\u0646 \u0642\u0628\u0644\u0643. \u0623\u0639\u062F \u0627\u0644\u0646\u0635 \u0627\u0644\u0631\u0648\u0627\u0626\u064A \u0627\u0644\u0645\u0646\u0642\u0649 \u0641\u0642\u0637:
-
-${text2.substring(0, 8e3)}`;
-        const response = await runTextWithModelDiscovery(
-          apiKey,
-          [{ role: "user", parts: [{ text: prompt }] }],
-          { generationConfig: { temperature: 0.3 } }
-        );
-        if (response && response.text && response.text.trim()) {
-          const finalClean = sanitizeIslamicContent(response.text.trim());
-          return res.json({ sanitizedText: finalClean, modified: true, method: "ai" });
-        }
-      } catch (aiErr) {
-        req.log.warn({ err: aiErr?.message }, "AI sanitize rewrite failed, using deterministic sanitizer");
-      }
-    }
-    return res.json({ sanitizedText: directSanitized, modified: true, method: "regex" });
-  } catch (err) {
-    req.log.error(err);
-    res.status(500).json({ error: err.message });
-  }
-});
-var gemini_default = router2;
+}
+router3.post("/gemini/images/audit-cover", handleAuditCover);
+router3.post("/gemini/audit-cover", handleAuditCover);
+var geminiImages_default = router3;
 
 // api-server/src/routes/upload.ts
-var import_express3 = require("express");
-var router3 = (0, import_express3.Router)();
+var import_express4 = require("express");
+var router4 = (0, import_express4.Router)();
 var STORAGE_BUCKET = process.env.FIREBASE_STORAGE_BUCKET || "gen-lang-client-0313303198.firebasestorage.app";
 var FIREBASE_API_KEY = process.env.FIREBASE_API_KEY || "AIzaSyDPHpkz-G0wKRSePRSYz2FMc_HR8iuTgFw";
-router3.post("/upload", async (req, res) => {
+router4.post("/upload", async (req, res) => {
   try {
     const { base64Data, path: storagePath } = req.body;
+    const imageRouteKey = (req.headers?.["x-gemini-image-key"] || req.headers?.["x-gemini-api-key"] || "").trim();
     if (!base64Data || !storagePath) {
       res.status(400).json({ error: "base64Data and path are required" });
       return;
@@ -1857,13 +1948,17 @@ router3.post("/upload", async (req, res) => {
     const uploadData = await uploadResponse.json();
     const downloadToken = uploadData.downloadTokens;
     const downloadUrl = `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/${encodedPath}?alt=media&token=${downloadToken}`;
-    res.json({ url: downloadUrl });
+    res.json({
+      url: downloadUrl,
+      route: "images",
+      imageKeyAttached: imageRouteKey.length >= 15
+    });
   } catch (err) {
     req.log.error({ err }, "Upload route error");
     res.status(500).json({ error: err?.message || "Upload failed" });
   }
 });
-var upload_default = router3;
+var upload_default = router4;
 
 // api-server/src/lib/imageModeration.ts
 var import_crypto2 = __toESM(require("crypto"), 1);
@@ -2637,11 +2732,11 @@ async function restoreUnapprovedBlackenedImages() {
 }
 
 // api-server/src/routes/users.ts
-var import_express4 = require("express");
+var import_express5 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm2 = require("drizzle-orm");
-var router4 = (0, import_express4.Router)();
+var router5 = (0, import_express5.Router)();
 var isAdminEmail = (email) => {
   if (!email) return false;
   const clean = String(email).trim().toLowerCase();
@@ -2656,7 +2751,7 @@ var sanitizeUser = (user) => {
 };
 function queueUserImagesForReviewInBackground(_user, _extraApiKey) {
 }
-router4.get("/users", async (req, res) => {
+router5.get("/users", async (req, res) => {
   try {
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
     triggerBackgroundModerationSweep(extraApiKey);
@@ -2674,7 +2769,7 @@ router4.get("/users", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router4.get("/users/by-username/:username", async (req, res) => {
+router5.get("/users/by-username/:username", async (req, res) => {
   try {
     const { username } = req.params;
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
@@ -2687,7 +2782,7 @@ router4.get("/users/by-username/:username", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router4.get("/users/:uid", async (req, res) => {
+router5.get("/users/:uid", async (req, res) => {
   try {
     const { uid } = req.params;
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
@@ -2709,7 +2804,7 @@ router4.get("/users/:uid", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router4.post("/users", async (req, res) => {
+router5.post("/users", async (req, res) => {
   try {
     const data = { ...req.body };
     if (!data.uid) return res.status(400).json({ error: "uid required" });
@@ -2780,7 +2875,7 @@ router4.post("/users", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router4.get("/users/check-username/:username", async (req, res) => {
+router5.get("/users/check-username/:username", async (req, res) => {
   try {
     const { username } = req.params;
     const { currentUid } = req.query;
@@ -2801,7 +2896,7 @@ router4.get("/users/check-username/:username", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router4.put("/users/:uid", async (req, res) => {
+router5.put("/users/:uid", async (req, res) => {
   try {
     const { uid } = req.params;
     const { adminEmail, currentUserId, ...data } = req.body;
@@ -2867,7 +2962,7 @@ router4.put("/users/:uid", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router4.get("/users/:uid/stats", async (req, res) => {
+router5.get("/users/:uid/stats", async (req, res) => {
   try {
     const { uid } = req.params;
     const { followsTable: followsTable2, libraryTable: libraryTable2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
@@ -2888,14 +2983,14 @@ router4.get("/users/:uid/stats", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-var users_default = router4;
+var users_default = router5;
 
 // api-server/src/routes/novels.ts
-var import_express5 = require("express");
+var import_express6 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm3 = require("drizzle-orm");
-var router5 = (0, import_express5.Router)();
+var router6 = (0, import_express6.Router)();
 function queueNovelCoverForReviewInBackground(novel, extraApiKey) {
   if (!novel || !novel.coverImage || isImageAlreadyVerifiedClean(novel.coverImage)) return;
   void (async () => {
@@ -2920,7 +3015,7 @@ function queueNovelCoverForReviewInBackground(novel, extraApiKey) {
     });
   })();
 }
-router5.get("/novels", async (req, res) => {
+router6.get("/novels", async (req, res) => {
   try {
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
     triggerBackgroundModerationSweep(extraApiKey);
@@ -2941,7 +3036,7 @@ router5.get("/novels", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router5.get("/novels/:id", async (req, res) => {
+router6.get("/novels/:id", async (req, res) => {
   try {
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
     const rows = await db.select().from(novelsTable).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id)).limit(1);
@@ -2958,7 +3053,7 @@ router5.get("/novels/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router5.post("/novels", async (req, res) => {
+router6.post("/novels", async (req, res) => {
   try {
     const data = { ...req.body };
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
@@ -2978,7 +3073,7 @@ router5.post("/novels", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router5.put("/novels/:id", async (req, res) => {
+router6.put("/novels/:id", async (req, res) => {
   try {
     const data = { ...req.body };
     delete data.id;
@@ -2995,7 +3090,7 @@ router5.put("/novels/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router5.delete("/novels/:id", async (req, res) => {
+router6.delete("/novels/:id", async (req, res) => {
   try {
     const { chaptersTable: chaptersTable2, charactersTable: charactersTable2, worldNotesTable: worldNotesTable2, commentsTable: commentsTable2, likesTable: lt } = await Promise.resolve().then(() => (init_schema(), schema_exports));
     await db.delete(chaptersTable2).where((0, import_drizzle_orm3.eq)(chaptersTable2.novelId, req.params.id));
@@ -3010,7 +3105,7 @@ router5.delete("/novels/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router5.post("/novels/:id/like", async (req, res) => {
+router6.post("/novels/:id/like", async (req, res) => {
   try {
     const { uid } = req.body;
     if (!uid) return res.status(400).json({ error: "uid required" });
@@ -3028,7 +3123,7 @@ router5.post("/novels/:id/like", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router5.get("/novels/:id/liked", async (req, res) => {
+router6.get("/novels/:id/liked", async (req, res) => {
   try {
     const { uid } = req.query;
     if (!uid) return res.json({ liked: false });
@@ -3039,7 +3134,7 @@ router5.get("/novels/:id/liked", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router5.post("/novels/:id/view", async (req, res) => {
+router6.post("/novels/:id/view", async (req, res) => {
   try {
     await db.update(novelsTable).set({ viewsCount: import_drizzle_orm3.sql`${novelsTable.viewsCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
     res.json({ success: true });
@@ -3048,7 +3143,7 @@ router5.post("/novels/:id/view", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router5.post("/novels/:id/share", async (req, res) => {
+router6.post("/novels/:id/share", async (req, res) => {
   try {
     await db.update(novelsTable).set({ sharesCount: import_drizzle_orm3.sql`${novelsTable.sharesCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
     res.json({ success: true });
@@ -3057,15 +3152,15 @@ router5.post("/novels/:id/share", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-var novels_default = router5;
+var novels_default = router6;
 
 // api-server/src/routes/chapters.ts
-var import_express6 = require("express");
+var import_express7 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm4 = require("drizzle-orm");
-var router6 = (0, import_express6.Router)();
-router6.get("/novels/:novelId/chapters", async (req, res) => {
+var router7 = (0, import_express7.Router)();
+router7.get("/novels/:novelId/chapters", async (req, res) => {
   try {
     const rows = await db.select().from(chaptersTable).where((0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm4.asc)(chaptersTable.order));
     const sanitizedRows = rows.map((r) => ({
@@ -3080,7 +3175,7 @@ router6.get("/novels/:novelId/chapters", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router6.get("/novels/:novelId/chapters/:id", async (req, res) => {
+router7.get("/novels/:novelId/chapters/:id", async (req, res) => {
   try {
     const rows = await db.select().from(chaptersTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId))).limit(1);
     if (!rows.length) return res.status(404).json({ error: "Chapter not found" });
@@ -3096,7 +3191,7 @@ router6.get("/novels/:novelId/chapters/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router6.post("/novels/:novelId/chapters", async (req, res) => {
+router7.post("/novels/:novelId/chapters", async (req, res) => {
   try {
     const data = { ...req.body, novelId: req.params.novelId };
     if (data.title) data.title = sanitizeIslamicContent(data.title);
@@ -3114,7 +3209,7 @@ router6.post("/novels/:novelId/chapters", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router6.put("/novels/:novelId/chapters/:id", async (req, res) => {
+router7.put("/novels/:novelId/chapters/:id", async (req, res) => {
   try {
     const data = { ...req.body };
     delete data.id;
@@ -3131,7 +3226,7 @@ router6.put("/novels/:novelId/chapters/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router6.delete("/novels/:novelId/chapters/:id", async (req, res) => {
+router7.delete("/novels/:novelId/chapters/:id", async (req, res) => {
   try {
     await db.delete(chaptersTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId)));
     res.json({ success: true });
@@ -3140,15 +3235,15 @@ router6.delete("/novels/:novelId/chapters/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-var chapters_default = router6;
+var chapters_default = router7;
 
 // api-server/src/routes/follows.ts
-var import_express7 = require("express");
+var import_express8 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm5 = require("drizzle-orm");
-var router7 = (0, import_express7.Router)();
-router7.get("/follows", async (req, res) => {
+var router8 = (0, import_express8.Router)();
+router8.get("/follows", async (req, res) => {
   try {
     const { followerUid, followedUid } = req.query;
     if (followerUid) {
@@ -3165,7 +3260,7 @@ router7.get("/follows", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router7.post("/follows", async (req, res) => {
+router8.post("/follows", async (req, res) => {
   try {
     const { followerUid, followedUid } = req.body;
     if (!followerUid || !followedUid) return res.status(400).json({ error: "followerUid and followedUid required" });
@@ -3178,7 +3273,7 @@ router7.post("/follows", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router7.delete("/follows", async (req, res) => {
+router8.delete("/follows", async (req, res) => {
   try {
     const { followerUid, followedUid } = req.body;
     if (!followerUid || !followedUid) return res.status(400).json({ error: "followerUid and followedUid required" });
@@ -3189,7 +3284,7 @@ router7.delete("/follows", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router7.get("/follows/profiles", async (req, res) => {
+router8.get("/follows/profiles", async (req, res) => {
   try {
     const { followerUid } = req.query;
     if (!followerUid) return res.json([]);
@@ -3204,15 +3299,15 @@ router7.get("/follows/profiles", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-var follows_default = router7;
+var follows_default = router8;
 
 // api-server/src/routes/library.ts
-var import_express8 = require("express");
+var import_express9 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm6 = require("drizzle-orm");
-var router8 = (0, import_express8.Router)();
-router8.get("/library", async (req, res) => {
+var router9 = (0, import_express9.Router)();
+router9.get("/library", async (req, res) => {
   try {
     const { uid } = req.query;
     if (!uid) return res.status(400).json({ error: "uid required" });
@@ -3223,7 +3318,7 @@ router8.get("/library", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router8.post("/library", async (req, res) => {
+router9.post("/library", async (req, res) => {
   try {
     const { uid, novelId } = req.body;
     if (!uid || !novelId) return res.status(400).json({ error: "uid and novelId required" });
@@ -3236,7 +3331,7 @@ router8.post("/library", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router8.delete("/library", async (req, res) => {
+router9.delete("/library", async (req, res) => {
   try {
     const { uid, novelId } = req.body;
     if (!uid || !novelId) return res.status(400).json({ error: "uid and novelId required" });
@@ -3247,15 +3342,15 @@ router8.delete("/library", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-var library_default = router8;
+var library_default = router9;
 
 // api-server/src/routes/progress.ts
-var import_express9 = require("express");
+var import_express10 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm7 = require("drizzle-orm");
-var router9 = (0, import_express9.Router)();
-router9.get("/progress", async (req, res) => {
+var router10 = (0, import_express10.Router)();
+router10.get("/progress", async (req, res) => {
   try {
     const { uid, novelId } = req.query;
     if (!uid) return res.status(400).json({ error: "uid required" });
@@ -3270,7 +3365,7 @@ router9.get("/progress", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router9.put("/progress", async (req, res) => {
+router10.put("/progress", async (req, res) => {
   try {
     const { uid, novelId, lastChapterId, lastChapterOrder } = req.body;
     if (!uid || !novelId) return res.status(400).json({ error: "uid and novelId required" });
@@ -3287,15 +3382,15 @@ router9.put("/progress", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-var progress_default = router9;
+var progress_default = router10;
 
 // api-server/src/routes/comments.ts
-var import_express10 = require("express");
+var import_express11 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm8 = require("drizzle-orm");
-var router10 = (0, import_express10.Router)();
-router10.get("/novels/:novelId/chapters/:chapterId/comments", async (req, res) => {
+var router11 = (0, import_express11.Router)();
+router11.get("/novels/:novelId/chapters/:chapterId/comments", async (req, res) => {
   try {
     const { novelId, chapterId } = req.params;
     const rows = await db.select().from(commentsTable).where((0, import_drizzle_orm8.and)((0, import_drizzle_orm8.eq)(commentsTable.novelId, novelId), (0, import_drizzle_orm8.eq)(commentsTable.chapterId, chapterId))).orderBy((0, import_drizzle_orm8.asc)(commentsTable.createdAt));
@@ -3308,7 +3403,7 @@ router10.get("/novels/:novelId/chapters/:chapterId/comments", async (req, res) =
     res.status(500).json({ error: e.message });
   }
 });
-router10.post("/novels/:novelId/chapters/:chapterId/comments", async (req, res) => {
+router11.post("/novels/:novelId/chapters/:chapterId/comments", async (req, res) => {
   try {
     const { novelId, chapterId } = req.params;
     const authorName = req.body.authorName?.trim() || "\u0642\u0627\u0631\u0626 \u0632\u0627\u0626\u0631";
@@ -3335,7 +3430,7 @@ router10.post("/novels/:novelId/chapters/:chapterId/comments", async (req, res) 
     res.status(500).json({ error: e.message });
   }
 });
-router10.delete("/novels/:novelId/chapters/:chapterId/comments/:id", async (req, res) => {
+router11.delete("/novels/:novelId/chapters/:chapterId/comments/:id", async (req, res) => {
   try {
     const { id } = req.params;
     await db.delete(commentsTable).where((0, import_drizzle_orm8.eq)(commentsTable.id, id));
@@ -3345,7 +3440,7 @@ router10.delete("/novels/:novelId/chapters/:chapterId/comments/:id", async (req,
     res.status(500).json({ error: e.message });
   }
 });
-router10.delete("/comments/:id", async (req, res) => {
+router11.delete("/comments/:id", async (req, res) => {
   try {
     const { id } = req.params;
     await db.delete(commentsTable).where((0, import_drizzle_orm8.eq)(commentsTable.id, id));
@@ -3355,15 +3450,15 @@ router10.delete("/comments/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-var comments_default = router10;
+var comments_default = router11;
 
 // api-server/src/routes/characters.ts
-var import_express11 = require("express");
+var import_express12 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm9 = require("drizzle-orm");
-var router11 = (0, import_express11.Router)();
-router11.get("/novels/:novelId/characters", async (req, res) => {
+var router12 = (0, import_express12.Router)();
+router12.get("/novels/:novelId/characters", async (req, res) => {
   try {
     const rows = await db.select().from(charactersTable).where((0, import_drizzle_orm9.eq)(charactersTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm9.asc)(charactersTable.createdAt));
     res.json(rows);
@@ -3372,7 +3467,7 @@ router11.get("/novels/:novelId/characters", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router11.post("/novels/:novelId/characters", async (req, res) => {
+router12.post("/novels/:novelId/characters", async (req, res) => {
   try {
     const data = { ...req.body, novelId: req.params.novelId, id: req.body.id || crypto.randomUUID() };
     const inserted = await db.insert(charactersTable).values(data).returning();
@@ -3382,7 +3477,7 @@ router11.post("/novels/:novelId/characters", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router11.put("/novels/:novelId/characters/:id", async (req, res) => {
+router12.put("/novels/:novelId/characters/:id", async (req, res) => {
   try {
     const data = { ...req.body };
     delete data.id;
@@ -3395,7 +3490,7 @@ router11.put("/novels/:novelId/characters/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router11.delete("/novels/:novelId/characters/:id", async (req, res) => {
+router12.delete("/novels/:novelId/characters/:id", async (req, res) => {
   try {
     await db.delete(charactersTable).where((0, import_drizzle_orm9.and)((0, import_drizzle_orm9.eq)(charactersTable.id, req.params.id), (0, import_drizzle_orm9.eq)(charactersTable.novelId, req.params.novelId)));
     res.json({ success: true });
@@ -3404,7 +3499,7 @@ router11.delete("/novels/:novelId/characters/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router11.get("/novels/:novelId/world-notes", async (req, res) => {
+router12.get("/novels/:novelId/world-notes", async (req, res) => {
   try {
     const rows = await db.select().from(worldNotesTable).where((0, import_drizzle_orm9.eq)(worldNotesTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm9.asc)(worldNotesTable.createdAt));
     res.json(rows);
@@ -3413,7 +3508,7 @@ router11.get("/novels/:novelId/world-notes", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router11.post("/novels/:novelId/world-notes", async (req, res) => {
+router12.post("/novels/:novelId/world-notes", async (req, res) => {
   try {
     const data = { ...req.body, novelId: req.params.novelId, id: req.body.id || crypto.randomUUID() };
     const inserted = await db.insert(worldNotesTable).values(data).returning();
@@ -3423,7 +3518,7 @@ router11.post("/novels/:novelId/world-notes", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router11.put("/novels/:novelId/world-notes/:id", async (req, res) => {
+router12.put("/novels/:novelId/world-notes/:id", async (req, res) => {
   try {
     const data = { ...req.body };
     delete data.id;
@@ -3436,7 +3531,7 @@ router11.put("/novels/:novelId/world-notes/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router11.delete("/novels/:novelId/world-notes/:id", async (req, res) => {
+router12.delete("/novels/:novelId/world-notes/:id", async (req, res) => {
   try {
     await db.delete(worldNotesTable).where((0, import_drizzle_orm9.and)((0, import_drizzle_orm9.eq)(worldNotesTable.id, req.params.id), (0, import_drizzle_orm9.eq)(worldNotesTable.novelId, req.params.novelId)));
     res.json({ success: true });
@@ -3445,18 +3540,18 @@ router11.delete("/novels/:novelId/world-notes/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-var characters_default = router11;
+var characters_default = router12;
 
 // api-server/src/routes/index.ts
 init_sitemap();
 
 // api-server/src/routes/externalApi.ts
-var import_express13 = require("express");
+var import_express14 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm11 = require("drizzle-orm");
 var import_crypto3 = __toESM(require("crypto"), 1);
-var router13 = (0, import_express13.Router)();
+var router14 = (0, import_express14.Router)();
 async function authenticateAuthor(req) {
   let token = "";
   const authHeader = req.headers["authorization"];
@@ -3498,7 +3593,7 @@ async function authenticateAuthor(req) {
   }
   return user.length ? user[0] : null;
 }
-router13.post("/external/auth/login", async (req, res) => {
+router14.post("/external/auth/login", async (req, res) => {
   try {
     const author = await authenticateAuthor(req);
     if (!author) {
@@ -3527,7 +3622,7 @@ router13.post("/external/auth/login", async (req, res) => {
     res.status(500).json({ success: false, error: e.message });
   }
 });
-router13.post("/external/auth/verify", async (req, res) => {
+router14.post("/external/auth/verify", async (req, res) => {
   try {
     const author = await authenticateAuthor(req);
     if (!author) {
@@ -3556,7 +3651,7 @@ router13.post("/external/auth/verify", async (req, res) => {
     res.status(500).json({ success: false, error: e.message });
   }
 });
-router13.get("/external/my-novels", async (req, res) => {
+router14.get("/external/my-novels", async (req, res) => {
   try {
     const author = await authenticateAuthor(req);
     if (!author) {
@@ -3576,7 +3671,7 @@ router13.get("/external/my-novels", async (req, res) => {
     res.status(500).json({ success: false, error: e.message });
   }
 });
-router13.post("/external/import", async (req, res) => {
+router14.post("/external/import", async (req, res) => {
   try {
     const author = await authenticateAuthor(req);
     if (!author) {
@@ -3689,7 +3784,7 @@ router13.post("/external/import", async (req, res) => {
     });
   }
 });
-router13.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
+router14.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
   try {
     const author = await authenticateAuthor(req);
     if (!author) {
@@ -3747,20 +3842,20 @@ router13.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
     res.status(500).json({ success: false, error: e.message });
   }
 });
-var externalApi_default = router13;
+var externalApi_default = router14;
 
 // api-server/src/routes/notifications.ts
-var import_express14 = require("express");
+var import_express15 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm12 = require("drizzle-orm");
-var router14 = (0, import_express14.Router)();
+var router15 = (0, import_express15.Router)();
 var isAdminEmail2 = (email) => {
   if (!email) return false;
   const clean = String(email).trim().toLowerCase();
   return clean === "ahmad.meshaal.2040@gmail.com" || clean === "ahnad.meshaal.2040@gmail.com";
 };
-router14.get("/notifications", async (req, res) => {
+router15.get("/notifications", async (req, res) => {
   try {
     const { uid } = req.query;
     if (!uid) return res.status(400).json({ error: "uid required" });
@@ -3771,7 +3866,7 @@ router14.get("/notifications", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router14.post("/notifications", async (req, res) => {
+router15.post("/notifications", async (req, res) => {
   try {
     const { uid, title, body, type, actorUid, actorName, actorPhoto, novelId, novelTitle } = req.body;
     if (!uid || !title) {
@@ -3796,7 +3891,7 @@ router14.post("/notifications", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router14.post("/notifications/admin-send", async (req, res) => {
+router15.post("/notifications/admin-send", async (req, res) => {
   try {
     const { adminEmail, targetUid, sendToAll, title, body, type, actorName, role } = req.body;
     const isAuthorized = isAdminEmail2(adminEmail);
@@ -3856,7 +3951,7 @@ router14.post("/notifications/admin-send", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router14.put("/notifications/:id/read", async (req, res) => {
+router15.put("/notifications/:id/read", async (req, res) => {
   try {
     await db.update(notificationsTable).set({ read: true }).where((0, import_drizzle_orm12.eq)(notificationsTable.id, req.params.id));
     res.json({ success: true });
@@ -3865,7 +3960,7 @@ router14.put("/notifications/:id/read", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router14.put("/notifications/read-all", async (req, res) => {
+router15.put("/notifications/read-all", async (req, res) => {
   try {
     const { uid } = req.body;
     if (!uid) return res.status(400).json({ error: "uid required" });
@@ -3876,7 +3971,7 @@ router14.put("/notifications/read-all", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router14.delete("/notifications/:id", async (req, res) => {
+router15.delete("/notifications/:id", async (req, res) => {
   try {
     await db.delete(notificationsTable).where((0, import_drizzle_orm12.eq)(notificationsTable.id, req.params.id));
     res.json({ success: true });
@@ -3885,7 +3980,7 @@ router14.delete("/notifications/:id", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router14.post("/notifications/welcome", async (req, res) => {
+router15.post("/notifications/welcome", async (req, res) => {
   try {
     const { uid, displayName } = req.body;
     if (!uid) return res.status(400).json({ error: "uid required" });
@@ -3912,15 +4007,15 @@ router14.post("/notifications/welcome", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-var notifications_default = router14;
+var notifications_default = router15;
 
 // api-server/src/routes/moderation.ts
-var import_express15 = require("express");
+var import_express16 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm13 = require("drizzle-orm");
-var router15 = (0, import_express15.Router)();
-router15.get("/admin/moderation-status", async (_req, res) => {
+var router16 = (0, import_express16.Router)();
+router16.get("/admin/moderation-status", async (_req, res) => {
   try {
     const status = await getServerModerationStatus();
     res.json(status);
@@ -3928,7 +4023,7 @@ router15.get("/admin/moderation-status", async (_req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router15.post("/admin/moderation-key", async (req, res) => {
+router16.post("/admin/moderation-key", async (req, res) => {
   try {
     const { adminEmail, apiKey, runSweep } = req.body;
     if (!isAdminEmail2(adminEmail)) {
@@ -3956,7 +4051,7 @@ router15.post("/admin/moderation-key", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router15.get("/admin/moderation-requests", async (req, res) => {
+router16.get("/admin/moderation-requests", async (req, res) => {
   try {
     const { adminEmail } = req.query;
     if (!isAdminEmail2(adminEmail)) {
@@ -3971,7 +4066,7 @@ router15.get("/admin/moderation-requests", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router15.post("/admin/moderation-requests/:id/decide", async (req, res) => {
+router16.post("/admin/moderation-requests/:id/decide", async (req, res) => {
   try {
     const { id } = req.params;
     const { adminEmail, decision } = req.body;
@@ -3990,7 +4085,7 @@ router15.post("/admin/moderation-requests/:id/decide", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router15.post("/admin/restore-novel-images", async (req, res) => {
+router16.post("/admin/restore-novel-images", async (req, res) => {
   try {
     const { adminEmail } = req.body;
     if (!isAdminEmail2(adminEmail)) {
@@ -4009,7 +4104,7 @@ router15.post("/admin/restore-novel-images", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router15.post("/admin/moderate-user-image", async (req, res) => {
+router16.post("/admin/moderate-user-image", async (req, res) => {
   try {
     const { adminEmail, targetUid, imageType = "avatar", novelId } = req.body;
     if (!isAdminEmail2(adminEmail)) {
@@ -4052,7 +4147,7 @@ router15.post("/admin/moderate-user-image", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-router15.post("/admin/scan-all-images", async (req, res) => {
+router16.post("/admin/scan-all-images", async (req, res) => {
   try {
     const { adminEmail } = req.body;
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
@@ -4135,26 +4230,27 @@ router15.post("/admin/scan-all-images", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
-var moderation_default = router15;
+var moderation_default = router16;
 
 // api-server/src/routes/index.ts
-var router16 = (0, import_express16.Router)();
-router16.use(health_default);
-router16.use(gemini_default);
-router16.use(upload_default);
-router16.use(users_default);
-router16.use(novels_default);
-router16.use(chapters_default);
-router16.use(follows_default);
-router16.use(library_default);
-router16.use(progress_default);
-router16.use(comments_default);
-router16.use(characters_default);
-router16.use(sitemap_default);
-router16.use(externalApi_default);
-router16.use(notifications_default);
-router16.use(moderation_default);
-var routes_default = router16;
+var router17 = (0, import_express17.Router)();
+router17.use(health_default);
+router17.use(gemini_default);
+router17.use(geminiImages_default);
+router17.use(upload_default);
+router17.use(users_default);
+router17.use(novels_default);
+router17.use(chapters_default);
+router17.use(follows_default);
+router17.use(library_default);
+router17.use(progress_default);
+router17.use(comments_default);
+router17.use(characters_default);
+router17.use(sitemap_default);
+router17.use(externalApi_default);
+router17.use(notifications_default);
+router17.use(moderation_default);
+var routes_default = router17;
 
 // api-server/src/lib/logger.ts
 var import_pino = __toESM(require("pino"), 1);
@@ -4169,7 +4265,7 @@ var logger = (0, import_pino.default)({
 
 // api-server/src/app.ts
 init_src();
-var app = (0, import_express17.default)();
+var app = (0, import_express18.default)();
 var didRunStartupRestore = false;
 app.use(
   (0, import_pino_http.default)({
@@ -4191,10 +4287,11 @@ app.use(
   })
 );
 app.use((0, import_cors.default)());
-app.use(import_express17.default.json({ limit: "15mb" }));
-app.use(import_express17.default.urlencoded({ extended: true, limit: "15mb" }));
+app.use(import_express18.default.json({ limit: "15mb" }));
+app.use(import_express18.default.urlencoded({ extended: true, limit: "15mb" }));
 app.use("/api", health_default);
 app.use("/api", gemini_default);
+app.use("/api", geminiImages_default);
 app.use("/api", async (req, res, next) => {
   try {
     await ensureDbReady();
@@ -4223,7 +4320,7 @@ init_src();
 init_schema();
 var import_drizzle_orm14 = require("drizzle-orm");
 async function startServer() {
-  const app2 = (0, import_express18.default)();
+  const app2 = (0, import_express19.default)();
   const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3e3;
   app2.get("/dist_complete.zip", (req, res) => {
     const filePath = import_path3.default.join(process.cwd(), "dist_complete.zip");
@@ -4295,7 +4392,7 @@ Sitemap: ${proto}://${host}/sitemap.xml
     app2.use(vite.middlewares);
   } else {
     const distPath = import_path3.default.join(process.cwd(), "dist");
-    app2.use(import_express18.default.static(distPath, { index: false }));
+    app2.use(import_express19.default.static(distPath, { index: false }));
     app2.get("*", async (req, res) => {
       try {
         const indexPath = import_path3.default.join(distPath, "index.html");
