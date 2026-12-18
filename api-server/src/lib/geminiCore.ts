@@ -77,19 +77,33 @@ export function formatGeminiError(errMsg: string, context: "text" | "image" = "t
     if (context === "image") {
       return {
         status: 429,
-        error: `⚠️ Google AI Studio أرجع حد استخدام (limit: 0) لنماذج الصور.\n(${cleanDetail})`,
+        error: `⏳ انتهى الليمت (الحصة المتاحة) لصنع الصور على هذا المفتاح حالياً، أو أن حصة الصور من Google AI Studio مقيدة (limit: 0). يرجى الانتظار حتى تتجدد الحصة أو استخدام مفتاح آخر مفعّل لصنع الصور في «الإعدادات».\n(رد Google الفعلي: ${cleanDetail})`,
       };
     }
     return {
       status: 429,
-      error: `⚠️ Google AI Studio أعاد حد استخدام (limit: 0) لهذا النموذج على هذا المفتاح/المشروع. جرّب إنشاء مفتاح جديد في مشروع جديد (New Project) من Google AI Studio.\n(رد Google الفعلي: ${cleanDetail})`,
+      error: `⏳ انتهى الليمت / الحصة المتاحة لهذا النموذج على هذا المفتاح (limit: 0). جرّب إنشاء مفتاح جديد في مشروع جديد (New Project) من Google AI Studio.\n(رد Google الفعلي: ${cleanDetail})`,
     };
   }
   if (lower.includes("resource_exhausted") || lower.includes("quota") || lower.includes("429")) {
+    if (context === "image") {
+      return {
+        status: 429,
+        error: `⏳ انتهى الليمت المؤقت لصنع الصور على مفتاح Gemini (429). يرجى الانتظار قليلاً ثم المحاولة مجدداً أو تجربة مفتاح آخر في «الإعدادات».\n(رد Google الفعلي: ${cleanDetail})`,
+      };
+    }
     return {
       status: 429,
-      error: `⚠️ حدّ الطلبات المؤقت من Google Gemini (429): انتظر بضع ثوانٍ ثم أعد المحاولة.\n(رد Google الفعلي: ${cleanDetail})`,
+      error: `⏳ انتهى الليمت / حد الطلبات المؤقت من Google Gemini (429): انتظر بضع ثوانٍ ثم أعد المحاولة.\n(رد Google الفعلي: ${cleanDetail})`,
     };
+  }
+  if (lower.includes("billing") || lower.includes("paid tier") || lower.includes("not supported") || lower.includes("not found")) {
+    if (context === "image") {
+      return {
+        status: 429,
+        error: `⚠️ مفتاح Gemini الحالي لا يملك صلاحية/حصة صنع الصور في Google AI Studio (${cleanDetail}).`,
+      };
+    }
   }
   return {
     status: 500,
@@ -416,22 +430,24 @@ export function containsDisallowedVisualRequest(text: string): string | null {
   if (!text || typeof text !== "string") return null;
   const lower = text.toLowerCase();
 
+  // القانون ١: ذوات الأرواح = الإنس والحيوان فقط (حتى لو مغطى الوجه أو مموّه أو رسم أو تمثال)
   const livingBeingAr =
-    /(?:إنسان|انسان|بشر|رجل|امرأة|امراة|فتاة|بنت|ولد|شاب|طفل|طفلة|وجه|عيون|عينان|شخصية|أشخاص|اشخاص|أبطال|محارب|فارس|ملك|ملكة|أمير|أميرة|ساحر|ساحرة|حيوان|طير|طائر|طيور|نسر|صقر|غراب|بومة|أسد|نمر|ذئب|ثعلب|حصان|خيل|قطة|قط|كلب|تنين|وحش|كائن|شبح|ملاك|ملائكة|شيطان|عفريت|جن|جني|هيكل عظمي|جمجمة|تمثال)/u;
+    /(?:إنسان|انسان|بشر|أشخاص|اشخاص|شخصية|شخصيات|رجل|رجال|امرأة|امراة|نساء|فتاة|بنت|بنات|ولد|أولاد|شاب|شباب|طفل|طفلة|أطفال|وجه|وجوه|عيون|عينان|ملامح|يد بشرية|أجساد|جسد|جسم|محارب|فارس|ملك|ملكة|أمير|أميرة|ساحر|ساحرة|بورتريه|دبل على وجه|طمس وجه|تمويه وجه|حيوان|حيوانات|طير|طائر|طيور|حشرة|حشرات|سمك|سمكة|أسماك|ثعبان|أفعى|نسر|صقر|غراب|بومة|حمامة|أسد|نمر|فهد|ذئب|ثعلب|حصان|خيل|جمل|ناقة|قطة|قط|كلب|دب|غزال|تنين|وحش|مخلوق|كائن حي|ديناصور|عنكبوت|عقرب|تمثال إنسان|تمثال حيوان)/u;
   const livingBeingEn =
-    /\b(human|person|people|man|men|woman|women|girl|boy|child|kid|portrait|face|eyes|hand|hands|body|silhouette of a person|warrior|knight|king|queen|prince|princess|wizard|witch|animal|bird|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|cat|dog|dragon|monster|creature|angel|demon|ghost|skull|skeleton|statue|character figure)\b/i;
+    /\b(human|humans|person|people|man|men|woman|women|girl|girls|boy|boys|child|children|kid|kids|portrait|face|faces|eyes|human hand|human body|silhouette of a person|warrior|knight|king|queen|prince|princess|wizard|witch|animal|animals|bird|birds|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|horses|cat|dog|fish|snake|dragon|monster|creature|living being|dinosaur|insect|butterfly|spider|blurred face|censored face|masked face|statue of a human|statue of an animal)\b/i;
 
   if (livingBeingAr.test(text) || livingBeingEn.test(lower)) {
-    return "⛔ ممنوع توليد أغلفة تحتوي على ذوات أرواح (أشخاص، وجوه، عيون، حيوانات، طيور، أو كائنات حية). يرجى وصف مشهد طبيعي أو معماري أو رمزي خالٍ من الكائنات الحية.";
+    return "⛔ ممنوع حسب القوانين: الصورة تحتوي على ذوات أرواح (إنسان أو حيوان، ولا يُقبل التمويه أو التغطية على الوجه). مسموح بكل ما عدا ذلك من الطبيعة والجمادات والمباني.";
   }
 
-  const shirkOrMockeryAr =
-    /(?:صنم|أصنام|وثن|أوثان|إله|آلهة|الهة|تأليه|ألوهية|صليب|طلاسم|شعوذة|طقوس سحر|استهزاء|سخرية|إساءة|قرآن ممزق|مسجد محترق)/u;
-  const shirkOrMockeryEn =
-    /\b(idol|idols|pagan|god|gods|goddess|deity|crucifix|cross symbol|pentagram|occult|satanic|witchcraft ritual|mockery of religion|blasphemy)\b/i;
+  // القانون ٢: الشرك أو شيء حرام أو مخالف للدين
+  const shirkOrHaramAr =
+    /(?:صنم|أصنام|وثن|أوثان|إله|آلهة|الهة|تأليه|ألوهية|صليب|صلبان|كنيسة|طلاسم|سحر أسود|طقوس سحر|استهزاء|سخرية|إساءة للدين|قرآن ممزق|مسجد محترق|خمر|خمور|مسكرات|نبيذ|كحول|قمار|عري|عارية|عاري|تبرج|إغراء|إباحي|شيطان|إبليس)/u;
+  const shirkOrHaramEn =
+    /\b(idol|idols|pagan|god|gods|goddess|deity|crucifix|cross symbol|pentagram|occult|satanic|witchcraft ritual|mockery of religion|blasphemy|alcohol|wine|beer|whiskey|gambling|nude|naked|nsfw|erotic|porn|demon|devil)\b/i;
 
-  if (shirkOrMockeryAr.test(text) || shirkOrMockeryEn.test(lower) || containsShirkOrProhibited(text)) {
-    return "⛔ ممنوع توليد أغلفة تحتوي على رموز شركية أو وثنية أو استهزاء بالدين. يرجى كتابة وصف أدبي متوافق مع القيم الإسلامية.";
+  if (shirkOrHaramAr.test(text) || shirkOrHaramEn.test(lower) || containsShirkOrProhibited(text)) {
+    return "⛔ ممنوع حسب القوانين: الوصف يتضمن شركاً أو شيئاً محرماً أو مخالفاً للدين. الباقي كله مباح ومسموح.";
   }
 
   return null;

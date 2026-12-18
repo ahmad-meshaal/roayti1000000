@@ -85,12 +85,15 @@ function formatGeminiClientError(errMsg: string, context: 'text' | 'image' = 'te
   }
   if (lower.includes('limit: 0')) {
     if (context === 'image') {
-      return `⚠️ Google AI Studio أرجع حد استخدام (limit: 0) لهذا النموذج.\n(${detail})`;
+      return `⏳ انتهى الليمت (الحصة المتاحة) لصنع الصور على هذا المفتاح حالياً، أو أن حصة الصور من Google AI Studio مقيدة (limit: 0). يرجى الانتظار أو استخدام مفتاح آخر مفعّل لصنع الصور في «الإعدادات».\n(رد Google الفعلي: ${detail})`;
     }
-    return `⚠️ أعاد Google AI Studio حد استخدام (limit: 0) لهذا النموذج على هذا المفتاح/المشروع. جرّب إنشاء مفتاح جديد في مشروع جديد (New Project) من Google AI Studio.\n(رد Google الفعلي: ${detail})`;
+    return `⏳ انتهى الليمت / الحصة المتاحة لهذا النموذج على هذا المفتاح (limit: 0). جرّب إنشاء مفتاح جديد في مشروع جديد (New Project) من Google AI Studio.\n(رد Google الفعلي: ${detail})`;
   }
   if (lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('429')) {
-    return `⚠️ حدّ طلبات مؤقت من Google Gemini (429): انتظر بضع ثوانٍ ثم أعد المحاولة.\n(رد Google الفعلي: ${detail})`;
+    if (context === 'image') {
+      return `⏳ انتهى الليمت المؤقت لصنع الصور على مفتاح Gemini (429). يرجى الانتظار قليلاً ثم المحاولة مجدداً أو تجربة مفتاح آخر في «الإعدادات».\n(رد Google الفعلي: ${detail})`;
+    }
+    return `⏳ انتهى الليمت / حد الطلبات المؤقت من Google Gemini (429): انتظر بضع ثوانٍ ثم أعد المحاولة.\n(رد Google الفعلي: ${detail})`;
   }
   return detail;
 }
@@ -100,7 +103,7 @@ export const getAiErrorMessage = (error: any): string => {
   if (!msg) {
     return '⚠️ لاستخدام هذه الميزة، يرجى التوجه إلى صفحة «الإعدادات» وإدخال مفتاح الذكاء الاصطناعي (Google Gemini API Key) الخاص بك وتفعيله.';
   }
-  if (msg.includes('⚠️') || msg.includes('⛔') || msg.includes('الإعدادات')) {
+  if (msg.includes('⚠️') || msg.includes('⛔') || msg.includes('⏳') || msg.includes('الإعدادات')) {
     return msg;
   }
   if (msg.includes('Failed to fetch') || msg.includes('NetworkError')) {
@@ -300,15 +303,17 @@ async function directGenerateText(
 function containsDisallowedVisualRequestClient(text: string): string | null {
   if (!text) return null;
   const lower = text.toLowerCase();
-  const livingBeingAr = /(?:إنسان|انسان|بشر|رجل|امرأة|امراة|فتاة|بنت|ولد|شاب|طفل|طفلة|وجه|عيون|عينان|شخصية|أشخاص|اشخاص|أبطال|محارب|فارس|ملك|ملكة|أمير|أميرة|ساحر|ساحرة|حيوان|طير|طائر|طيور|نسر|صقر|غراب|بومة|أسد|نمر|ذئب|ثعلب|حصان|خيل|قطة|قط|كلب|تنين|وحش|كائن|شبح|ملاك|ملائكة|شيطان|عفريت|جن|جني|هيكل عظمي|جمجمة|تمثال)/u;
-  const livingBeingEn = /\b(human|person|people|man|men|woman|women|girl|boy|child|kid|portrait|face|eyes|hand|hands|body|silhouette of a person|warrior|knight|king|queen|prince|princess|wizard|witch|animal|bird|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|cat|dog|dragon|monster|creature|angel|demon|ghost|skull|skeleton|statue|character figure)\b/i;
+  // القانون ١: ذوات الأرواح = الإنس والحيوان فقط (حتى لو مغطى الوجه أو مموه)
+  const livingBeingAr = /(?:إنسان|انسان|بشر|أشخاص|اشخاص|شخصية|شخصيات|رجل|رجال|امرأة|امراة|نساء|فتاة|بنت|بنات|ولد|أولاد|شاب|شباب|طفل|طفلة|أطفال|وجه|وجوه|عيون|عينان|ملامح|يد بشرية|أجساد|جسد|جسم|محارب|فارس|ملك|ملكة|أمير|أميرة|ساحر|ساحرة|بورتريه|دبل على وجه|طمس وجه|تمويه وجه|حيوان|حيوانات|طير|طائر|طيور|حشرة|حشرات|سمك|سمكة|أسماك|ثعبان|أفعى|نسر|صقر|غراب|بومة|حمامة|أسد|نمر|فهد|ذئب|ثعلب|حصان|خيل|جمل|ناقة|قطة|قط|كلب|دب|غزال|تنين|وحش|مخلوق|كائن حي|ديناصور|عنكبوت|عقرب|تمثال إنسان|تمثال حيوان)/u;
+  const livingBeingEn = /\b(human|humans|person|people|man|men|woman|women|girl|girls|boy|boys|child|children|kid|kids|portrait|face|faces|eyes|human hand|human body|silhouette of a person|warrior|knight|king|queen|prince|princess|wizard|witch|animal|animals|bird|birds|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|horses|cat|dog|fish|snake|dragon|monster|creature|living being|dinosaur|insect|butterfly|spider|blurred face|censored face|masked face|statue of a human|statue of an animal)\b/i;
   if (livingBeingAr.test(text) || livingBeingEn.test(lower)) {
-    return '⛔ ممنوع توليد أغلفة تحتوي على ذوات أرواح (أشخاص، وجوه، عيون، حيوانات، طيور، أو كائنات حية). يرجى وصف مشهد طبيعي أو معماري أو رمزي خالٍ من الكائنات الحية.';
+    return '⛔ ممنوع حسب القوانين: الصورة تحتوي على ذوات أرواح (إنسان أو حيوان، ولا يُقبل التمويه أو التغطية على الوجه). مسموح بكل ما عدا ذلك من الطبيعة والجمادات والمباني.';
   }
-  const shirkAr = /(?:صنم|أصنام|وثن|أوثان|إله|آلهة|الهة|تأليه|ألوهية|صليب|طلاسم|شعوذة|طقوس سحر|استهزاء|سخرية|إساءة|قرآن ممزق|مسجد محترق)/u;
-  const shirkEn = /\b(idol|idols|pagan|god|gods|goddess|deity|crucifix|cross symbol|pentagram|occult|satanic|witchcraft ritual|mockery of religion|blasphemy)\b/i;
-  if (shirkAr.test(text) || shirkEn.test(lower) || containsShirkOrProhibited(text)) {
-    return '⛔ ممنوع توليد أغلفة تحتوي على رموز شركية أو وثنية أو استهزاء بالدين. يرجى كتابة وصف أدبي متوافق مع القيم الإسلامية.';
+  // القانون ٢: الشرك أو شيء حرام أو مخالف للدين
+  const shirkOrHaramAr = /(?:صنم|أصنام|وثن|أوثان|إله|آلهة|الهة|تأليه|ألوهية|صليب|صلبان|كنيسة|طلاسم|سحر أسود|طقوس سحر|استهزاء|سخرية|إساءة للدين|قرآن ممزق|مسجد محترق|خمر|خمور|مسكرات|نبيذ|كحول|قمار|عري|عارية|عاري|تبرج|إغراء|إباحي|شيطان|إبليس)/u;
+  const shirkOrHaramEn = /\b(idol|idols|pagan|god|gods|goddess|deity|crucifix|cross symbol|pentagram|occult|satanic|witchcraft ritual|mockery of religion|blasphemy|alcohol|wine|beer|whiskey|gambling|nude|naked|nsfw|erotic|porn|demon|devil)\b/i;
+  if (shirkOrHaramAr.test(text) || shirkOrHaramEn.test(lower) || containsShirkOrProhibited(text)) {
+    return '⛔ ممنوع حسب القوانين: الوصف يتضمن شركاً أو شيئاً محرماً أو مخالفاً للدين. الباقي كله مباح ومسموح.';
   }
   return null;
 }
@@ -617,7 +622,7 @@ export const verifyGeminiApiKey = async (
         JSON.stringify({
           textReady: true,
           imageReady: true,
-          imageEngine: 'flux.1-schnell+gemini-vision',
+          imageEngine: res.modelUsed,
         })
       );
     }
@@ -626,7 +631,7 @@ export const verifyGeminiApiKey = async (
       textRouteReady: true,
       imageRouteReady: true,
       imageEngine: res.modelUsed,
-      message: `تم التحقق من المفتاح ورفعه إلى مسار النصوص ومسار الصور بنجاح (${res.modelUsed}) ✓`,
+      message: `تم التحقق من المفتاح ورفعه إلى مسار النصوص ومسار صنع الصور عبر Google AI (${res.modelUsed}) ✓`,
     };
   } catch (err: any) {
     return {
@@ -637,61 +642,6 @@ export const verifyGeminiApiKey = async (
     };
   }
 };
-
-async function fetchPollinationsClientImage(
-  bgPrompt: string,
-  seedOffset: number = 0
-): Promise<{ base64Url: string; mimeType: string; b64: string }> {
-  const cleanPrompt = bgPrompt.slice(0, 650);
-  const seed = (Date.now() % 100000) + seedOffset;
-  // Use clean model=flux without enhance=true so Classic API doesn't return 503 SERVICE_UNAVAILABLE
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=768&height=1024&model=flux&nologo=true&seed=${seed}`;
-
-  const attemptFetch = async () => {
-    const resp = await fetch(url);
-    const ct = (resp.headers.get('content-type') || '').toLowerCase();
-    if (!resp.ok || !ct.startsWith('image/')) {
-      const errBody = await resp.text().catch(() => '');
-      const retryMatch = errBody.match(/retry after\s+(\d+)\s*s/i);
-      const retrySec = retryMatch ? parseInt(retryMatch[1], 10) : undefined;
-      return { ok: false as const, retrySec, status: resp.status };
-    }
-    const blob = await resp.blob();
-    if (blob.size < 3000) {
-      return { ok: false as const, retrySec: undefined, status: 502 };
-    }
-    const base64Url = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(reader.result as string);
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-    return {
-      ok: true as const,
-      base64Url,
-      mimeType: blob.type || ct.split(';')[0] || 'image/jpeg',
-      b64: base64Url.split(',')[1] || '',
-    };
-  };
-
-  let res = await attemptFetch();
-  if (!res.ok && typeof res.retrySec === 'number' && res.retrySec > 0 && res.retrySec <= 18) {
-    await delay((res.retrySec + 1) * 1000);
-    res = await attemptFetch();
-  }
-
-  if (!res.ok) {
-    const err: any = new Error(
-      res.retrySec
-        ? `⏳ خادم توليد الصور يسمح بصورة كل بضع ثوانٍ لتخفيف الضغط. يرجى الانتظار ${res.retrySec} ثانية ثم الضغط على إعادة التوليد.`
-        : '⚠️ تعذر توليد الغلاف الحقيقي حالياً. يرجى المحاولة مرة أخرى.'
-    );
-    err.retryAfterSeconds = res.retrySec;
-    throw err;
-  }
-
-  return res;
-}
 
 async function auditGeneratedCoverWithGemini(customKey: string, mimeType: string, b64: string): Promise<void> {
   // Route 2: Dedicated Image Audit endpoint
@@ -708,7 +658,7 @@ async function auditGeneratedCoverWithGemini(customKey: string, mimeType: string
     const parsed = await safeParseJson(resp);
     if (!parsed.isHtmlOrInvalid && parsed.ok && parsed.data?.safe === false) {
       throw new Error(
-        `⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${parsed.data.reason || 'ذوات أرواح أو رموز غير مسموح بها'}). يرجى تعديل الوصف.`
+        `⛔ تم حظر الصورة المصنوعة لأنها خالفت القوانين (${parsed.data.reason || 'ذوات أرواح: إنسان أو حيوان، أو شرك/مخالفة شرعية'}).`
       );
     }
     if (!parsed.isHtmlOrInvalid && parsed.ok) return;
@@ -725,7 +675,11 @@ async function auditGeneratedCoverWithGemini(customKey: string, mimeType: string
           role: 'user',
           parts: [
             {
-              text: `Strict Islamic visual safety check for a novel cover. Reject if image contains ANY living being with a soul (human, face, eye, animal, bird, creature, statue of a being), shirk/idols/cross/occult symbol, or mockery of religion. Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
+              text: `Strict visual safety inspection for a novel cover:
+1. LIVING BEINGS (ذوات أرواح = HUMANS OR ANIMALS ONLY): Reject if it contains ANY human (man, woman, child, face, eyes, hands, body, silhouette, drawing, statue) — EVEN IF blurred/covered/masked/double-exposed — OR ANY animal/bird/fish/creature.
+2. SHIRK/HARAM/ANTI-RELIGION: Reject if it contains idols, false gods, crosses, occult pentagrams/magic talismans, nudity/immodesty, alcohol, gambling, or mockery of religion.
+3. EVERYTHING ELSE (nature, trees, flowers, cities, palaces, mosques, cars, swords, crowns, light effects, objects) IS ALLOWED.
+Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
             },
             { inlineData: { mimeType, data: b64 } },
           ],
@@ -739,7 +693,7 @@ async function auditGeneratedCoverWithGemini(customKey: string, mimeType: string
     const parsedAudit = JSON.parse(startIdx !== -1 && endIdx > startIdx ? cleanRaw.slice(startIdx, endIdx + 1) : cleanRaw);
     if (parsedAudit?.safe === false) {
       throw new Error(
-        `⛔ تم رفض الغلاف المولد لأنه يحتوي على عناصر مخالفة (${parsedAudit.reason || 'ذوات أرواح أو رموز غير مسموح بها'}).`
+        `⛔ تم حظر الصورة المصنوعة لأنها خالفت القوانين (${parsedAudit.reason || 'ذوات أرواح: إنسان أو حيوان، أو شرك/مخالفة شرعية'}).`
       );
     }
   } catch (auditErr: any) {
@@ -753,7 +707,7 @@ export const generateNovelCover = async (params: {
   genre?: string;
   language?: string;
 }): Promise<{ imageDataUrl: string; promptUsed?: string }> => {
-  // Route 2: Dedicated Image & Cover API Key
+  // Route 2: Dedicated Image & Cover API Key — Direct AI generation ONLY (NEVER fetch images from web)
   const customKey = getImageGeminiApiKey();
   if (!customKey || customKey.length < 15) {
     throw new Error('⚠️ لتوليد غلاف بالذكاء الاصطناعي، يرجى التوجه إلى صفحة «الإعدادات» وإدخال مفتاح Google Gemini الخاص بك من Google AI Studio وتفعيله.');
@@ -763,8 +717,6 @@ export const generateNovelCover = async (params: {
   if (localReject) {
     throw new Error(localReject);
   }
-
-  let craftedPromptFromBackend: string | null = null;
 
   try {
     const response = await fetch(`${API_BASE}/gemini/images/generate-cover`, {
@@ -779,33 +731,24 @@ export const generateNovelCover = async (params: {
         description: params.description,
         genre: params.genre || 'drama',
         language: params.language || 'ar',
-        allowClientRender: true,
         userApiKey: customKey,
       }),
     });
 
     const parsed = await safeParseJson(response);
     if (!parsed.isHtmlOrInvalid && response.status !== 404 && response.status !== 502 && response.status !== 503) {
-      if (!parsed.ok || parsed.data?.error) {
-        throw new Error(parsed.data?.error || '⚠️ تعذر إنشاء الغلاف الحقيقي بالذكاء الاصطناعي.');
+      if (!parsed.ok || parsed.data?.error || !parsed.data?.imageDataUrl) {
+        throw new Error(parsed.data?.error || '⏳ انتهى الليمت أو تعذر صنع الصورة مباشرة بمفتاح Google Gemini حالياً.');
       }
 
-      // Google native image model or backend FLUX.1-schnell returned a complete cover
-      if (parsed.data?.imageDataUrl) {
-        const rawImage = parsed.data.imageDataUrl as string;
-        const finalImage = parsed.data?.needsTitleOverlay
-          ? await compositeBookCoverWithTitle(rawImage, params.title, Boolean(parsed.data?.trimBottomWatermark))
-          : rawImage;
-        return {
-          imageDataUrl: finalImage,
-          promptUsed: parsed.data.promptUsed,
-        };
-      }
-
-      // Backend vetted prompt with Gemini & handed off client_render so each user uses their own IP
-      if (parsed.data?.mode === 'client_render' && parsed.data?.backgroundScenePrompt) {
-        craftedPromptFromBackend = parsed.data.backgroundScenePrompt as string;
-      }
+      const rawImage = parsed.data.imageDataUrl as string;
+      const finalImage = parsed.data?.needsTitleOverlay
+        ? await compositeBookCoverWithTitle(rawImage, params.title, Boolean(parsed.data?.trimBottomWatermark))
+        : rawImage;
+      return {
+        imageDataUrl: finalImage,
+        promptUsed: parsed.data.promptUsed,
+      };
     }
   } catch (err: any) {
     if (err?.message?.includes('⛔') || err?.message?.includes('⚠️') || err?.message?.includes('⏳')) {
@@ -813,55 +756,8 @@ export const generateNovelCover = async (params: {
     }
   }
 
-  if (craftedPromptFromBackend) {
-    try {
-      const rendered = await fetchPollinationsClientImage(craftedPromptFromBackend, 0);
-      await auditGeneratedCoverWithGemini(customKey, rendered.mimeType, rendered.b64);
-      const finalImage = await compositeBookCoverWithTitle(rendered.base64Url, params.title, true);
-      return { imageDataUrl: finalImage, promptUsed: craftedPromptFromBackend };
-    } catch (clientErr: any) {
-      if (clientErr?.message?.includes('⛔')) throw clientErr;
-      // Fallback ONCE to backend IP if client IP is rate-limited or blocked
-      try {
-        const serverRetry = await fetch(`${API_BASE}/gemini/images/generate-cover`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-gemini-image-key': customKey,
-            'x-gemini-api-key': customKey,
-          },
-          body: JSON.stringify({
-            title: params.title,
-            description: params.description,
-            genre: params.genre || 'drama',
-            language: params.language || 'ar',
-            allowClientRender: false,
-            userApiKey: customKey,
-          }),
-        });
-        const retryParsed = await safeParseJson(serverRetry);
-        if (!retryParsed.isHtmlOrInvalid && retryParsed.ok && retryParsed.data?.imageDataUrl) {
-          const rawImage = retryParsed.data.imageDataUrl as string;
-          const finalImage = retryParsed.data?.needsTitleOverlay
-            ? await compositeBookCoverWithTitle(rawImage, params.title, Boolean(retryParsed.data?.trimBottomWatermark))
-            : rawImage;
-          return { imageDataUrl: finalImage, promptUsed: retryParsed.data.promptUsed };
-        }
-        if (retryParsed.data?.error && retryParsed.status !== 503) {
-          throw new Error(retryParsed.data.error);
-        }
-      } catch (serverErr: any) {
-        if (serverErr?.message?.includes('⛔') || serverErr?.message?.includes('⏳')) {
-          throw serverErr;
-        }
-      }
-      throw clientErr;
-    }
-  }
-
-  // Direct client fallback if backend proxy isn't reachable (static host)
-  // First use customer's Gemini key to check Sharia rules & translate Arabic description into a faithful painterly English prompt
-  let translatedScenePrompt = '';
+  // Direct Google AI Studio client call ONLY when backend /api proxy is unreachable — ZERO web image fallbacks
+  let craftedPrompt = '';
   try {
     const dirReview = await directGenerateText(
       customKey,
@@ -870,36 +766,48 @@ export const generateNovelCover = async (params: {
           role: 'user',
           parts: [
             {
-              text: `You are an Islamic book-cover art director. Analyze "${params.description}" for novel "${params.title}".
-Reject if it contains living beings with souls (humans, faces, eyes, animals, birds, monsters, statues), shirk/idols/crosses/occult symbols, or religious mockery.
-If rejected reply JSON: {"allowed":false,"reasonAr":"سبب الرفض بالعربية"}
-If allowed, translate EVERY visual element faithfully into an English painterly digital oil painting book cover prompt (NOT a photograph, no text, no living beings):
-{"allowed":true,"backgroundScenePrompt":"..."}`,
+              text: `You are a master AI book-cover art director and strict Sharia compliance reviewer.
+Analyze "${params.description}" (Genre: ${params.genre || 'drama'}, Title: "${params.title}").
+RULES:
+1. LIVING BEINGS = HUMANS OR ANIMALS ONLY: Reject if it depicts or implies ANY human (even blurred, masked, covered face, silhouette, drawing, statue) OR ANY animal/bird/creature.
+2. SHIRK / HARAM / ANTI-RELIGION: Reject if it contains shirk, idols, false gods, crosses, occult symbols/talismans, nudity/immodesty, alcohol, gambling, or religious mockery.
+3. EVERYTHING ELSE IS ALLOWED (trees, flowers, nature, architecture, cities, cars, swords, lights, ANY requested art style like realistic, oil painting, fantasy, noir, minimalist, etc.).
+If rejected reply JSON ONLY: {"allowed":false,"reasonAr":"⛔ السبب بالعربية"}
+If allowed, understand every detail and requested art style and craft a vivid vertical 3:4 portrait prompt displaying the exact book title "${params.title}" clearly on the cover, with ZERO humans/animals/shirk/haram:
+{"allowed":true,"geminiImagePrompt":"..."}`,
             },
           ],
         },
       ],
-      { temperature: 0.25, maxOutputTokens: 400 }
+      { temperature: 0.3, maxOutputTokens: 600 }
     );
     const cleaned = dirReview.text.replace(/```json\n?|\n?```/gi, '').trim();
     const sIdx = cleaned.indexOf('{');
     const eIdx = cleaned.lastIndexOf('}');
     const parsedDir = JSON.parse(sIdx !== -1 && eIdx > sIdx ? cleaned.slice(sIdx, eIdx + 1) : cleaned);
     if (parsedDir?.allowed === false) {
-      throw new Error(parsedDir.reasonAr || '⛔ الوصف يتضمن عناصر غير مسموح بها (ذوات أرواح أو رموز شركية).');
+      throw new Error(parsedDir.reasonAr || '⛔ ممنوع حسب القوانين: الوصف يتضمن ذوات أرواح (إنسان أو حيوان) أو شركاً أو مخالفة شرعية.');
     }
-    if (typeof parsedDir?.backgroundScenePrompt === 'string') {
-      translatedScenePrompt = parsedDir.backgroundScenePrompt.trim();
+    if (typeof parsedDir?.geminiImagePrompt === 'string') {
+      craftedPrompt = parsedDir.geminiImagePrompt.trim();
     }
   } catch (dirErr: any) {
     if (dirErr?.message?.includes('⛔')) throw dirErr;
   }
 
   const { imageModels, imagenModels } = await discoverModelsDirect(customKey);
-  const safePrompt = `Stylized digital oil painting literary book cover artwork (vertical 3:4 portrait): ${translatedScenePrompt || params.description}. Render the exact novel title "${params.title}" prominently and crisply. Strictly NO humans, NO faces, NO eyes, NO hands, NO silhouettes of people, NO animals, NO birds, NO living creatures, NO idols, NO crosses, NO occult symbols.`;
+  const directPrompt =
+    craftedPrompt ||
+    `Professional bespoke vertical 3:4 book cover artwork directly matching the style, mood, colors, and scene described in: "${params.description}". Render the exact novel title "${params.title}" clearly and artistically. Completely uninhabited of humans and animals, zero shirk, zero haram elements.`;
 
   let generated: { mimeType: string; data: string } | null = null;
-  for (const imgModel of imageModels) {
+  let lastImgErrMsg = '';
+
+  const candidateImageModels = imageModels.length
+    ? imageModels
+    : ['gemini-3.1-flash-image-preview', 'gemini-2.5-flash-image'];
+
+  for (const imgModel of candidateImageModels) {
     for (const generationConfig of [
       { responseModalities: ['IMAGE', 'TEXT'], imageConfig: { aspectRatio: '3:4' } },
       { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: '3:4' } },
@@ -911,7 +819,7 @@ If allowed, translate EVERY visual element faithfully into an English painterly 
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: safePrompt }] }],
+            contents: [{ role: 'user', parts: [{ text: directPrompt }] }],
             generationConfig,
           }),
         });
@@ -922,8 +830,12 @@ If allowed, translate EVERY visual element faithfully into an English painterly 
           generated = extracted;
           break;
         }
+        const errMsg = parsed.data?.error?.message || `HTTP ${parsed.status}`;
+        lastImgErrMsg = `[${imgModel}] ${errMsg}`;
         if (parsed.status === 404 || parsed.status === 429) break;
-      } catch {}
+      } catch (e: any) {
+        lastImgErrMsg = e?.message || lastImgErrMsg;
+      }
     }
     if (generated) break;
   }
@@ -935,7 +847,7 @@ If allowed, translate EVERY visual element faithfully into an English painterly 
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            instances: [{ prompt: safePrompt }],
+            instances: [{ prompt: directPrompt }],
             parameters: { sampleCount: 1, aspectRatio: '3:4' },
           }),
         });
@@ -945,25 +857,28 @@ If allowed, translate EVERY visual element faithfully into an English painterly 
           generated = { mimeType: pred.mimeType || 'image/png', data: pred.bytesBase64Encoded };
           break;
         }
-      } catch {}
+        const errMsg = parsed.data?.error?.message || `HTTP ${parsed.status}`;
+        lastImgErrMsg = `[${imagenModel}] ${errMsg}`;
+      } catch (e: any) {
+        lastImgErrMsg = e?.message || lastImgErrMsg;
+      }
     }
   }
 
-  if (generated) {
-    await auditGeneratedCoverWithGemini(customKey, generated.mimeType, generated.data);
-    return {
-      imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`,
-      promptUsed: safePrompt,
-    };
+  if (!generated) {
+    throw new Error(
+      formatGeminiClientError(
+        lastImgErrMsg || 'limit: 0 (لا توجد حصة متاحة لصنع الصور على هذا المفتاح)',
+        'image'
+      )
+    );
   }
 
-  const bgPrompt = translatedScenePrompt && !/[\u0600-\u06FF]/.test(translatedScenePrompt)
-    ? `${translatedScenePrompt}, digital oil painting book cover illustration, painterly fantasy concept art, dramatic lighting, uninhabited, nobody, no humans, no animals, no text`
-    : `Stylized digital oil painting book cover illustration inspired by ${params.description.replace(/[\u0600-\u06FF]+/g, '').trim() || 'mysterious night library lantern and misty ancient skyline'}, uninhabited moody architecture, rich painterly brushwork, nobody, no humans, no animals, no text`;
-  const rendered = await fetchPollinationsClientImage(bgPrompt, 0);
-  await auditGeneratedCoverWithGemini(customKey, rendered.mimeType, rendered.b64);
-  const finalImage = await compositeBookCoverWithTitle(rendered.base64Url, params.title, true);
-  return { imageDataUrl: finalImage, promptUsed: bgPrompt };
+  await auditGeneratedCoverWithGemini(customKey, generated.mimeType, generated.data);
+  return {
+    imageDataUrl: `data:${generated.mimeType};base64,${generated.data}`,
+    promptUsed: directPrompt,
+  };
 };
 
 export const generatePlot = async (
