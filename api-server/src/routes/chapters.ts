@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { db } from '@workspace/db';
+import { novelsDb } from '@workspace/db';
 import { chaptersTable } from '@workspace/db/schema';
 import { eq, and, asc } from 'drizzle-orm';
 import { sanitizeIslamicContent } from '../lib/sanitizer';
@@ -8,7 +8,7 @@ const router = Router();
 
 router.get('/novels/:novelId/chapters', async (req, res) => {
   try {
-    const rows = await db.select().from(chaptersTable)
+    const rows = await novelsDb.select().from(chaptersTable)
       .where(eq(chaptersTable.novelId, req.params.novelId))
       .orderBy(asc(chaptersTable.order));
     const sanitizedRows = rows.map(r => ({
@@ -26,7 +26,7 @@ router.get('/novels/:novelId/chapters', async (req, res) => {
 
 router.get('/novels/:novelId/chapters/:id', async (req, res) => {
   try {
-    const rows = await db.select().from(chaptersTable)
+    const rows = await novelsDb.select().from(chaptersTable)
       .where(and(eq(chaptersTable.id, req.params.id), eq(chaptersTable.novelId, req.params.novelId)))
       .limit(1);
     if (!rows.length) return res.status(404).json({ error: 'Chapter not found' });
@@ -49,7 +49,7 @@ router.post('/novels/:novelId/chapters', async (req, res) => {
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.content) data.content = sanitizeIslamicContent(data.content);
     if (data.description) data.description = sanitizeIslamicContent(data.description);
-    const inserted = await db.insert(chaptersTable).values({
+    const inserted = await novelsDb.insert(chaptersTable).values({
       id: data.id || crypto.randomUUID(),
       ...data,
       createdAt: new Date(),
@@ -71,7 +71,7 @@ router.put('/novels/:novelId/chapters/:id', async (req, res) => {
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.content) data.content = sanitizeIslamicContent(data.content);
     if (data.description) data.description = sanitizeIslamicContent(data.description);
-    const rows = await db.update(chaptersTable)
+    const rows = await novelsDb.update(chaptersTable)
       .set({ ...data, updatedAt: new Date() })
       .where(and(eq(chaptersTable.id, req.params.id), eq(chaptersTable.novelId, req.params.novelId)))
       .returning();
@@ -85,7 +85,7 @@ router.put('/novels/:novelId/chapters/:id', async (req, res) => {
 
 router.delete('/novels/:novelId/chapters/:id', async (req, res) => {
   try {
-    await db.delete(chaptersTable)
+    await novelsDb.delete(chaptersTable)
       .where(and(eq(chaptersTable.id, req.params.id), eq(chaptersTable.novelId, req.params.novelId)));
     res.json({ success: true });
   } catch (e: any) {

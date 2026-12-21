@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { db } from '@workspace/db';
+import { db, novelsDb } from '@workspace/db';
 import { usersTable, novelsTable, chaptersTable } from '@workspace/db/schema';
 import { eq, and, desc, asc } from 'drizzle-orm';
 import crypto from 'crypto';
@@ -83,7 +83,7 @@ router.post('/external/auth/login', async (req: Request, res: Response) => {
       });
     }
 
-    const novelsCount = await db
+    const novelsCount = await novelsDb
       .select()
       .from(novelsTable)
       .where(eq(novelsTable.authorUid, author.uid));
@@ -122,7 +122,7 @@ router.post('/external/auth/verify', async (req: Request, res: Response) => {
       });
     }
 
-    const novelsCount = await db
+    const novelsCount = await novelsDb
       .select()
       .from(novelsTable)
       .where(eq(novelsTable.authorUid, author.uid));
@@ -161,7 +161,7 @@ router.get('/external/my-novels', async (req: Request, res: Response) => {
       });
     }
 
-    const novels = await db
+    const novels = await novelsDb
       .select()
       .from(novelsTable)
       .where(eq(novelsTable.authorUid, author.uid))
@@ -226,7 +226,7 @@ router.post('/external/import', async (req: Request, res: Response) => {
     const teraboxLink = novelData.teraboxLink || '';
 
     // 1. Insert novel linked to author
-    const insertedNovel = await db
+    const insertedNovel = await novelsDb
       .insert(novelsTable)
       .values({
         id: novelId,
@@ -260,7 +260,7 @@ router.post('/external/import', async (req: Request, res: Response) => {
         const chapterContent = sanitizeIslamicContent(ch.content || ch.text || ch.body || '');
         const chapterDesc = sanitizeIslamicContent(ch.description || ch.summary || '');
 
-        const inserted = await db
+        const inserted = await novelsDb
           .insert(chaptersTable)
           .values({
             id: chapterId,
@@ -329,7 +329,7 @@ router.post('/external/novels/:novelId/chapters/batch', async (req: Request, res
     }
 
     const { novelId } = req.params;
-    const existingNovel = await db
+    const existingNovel = await novelsDb
       .select()
       .from(novelsTable)
       .where(and(eq(novelsTable.id, novelId), eq(novelsTable.authorUid, author.uid)))
@@ -353,7 +353,7 @@ router.post('/external/novels/:novelId/chapters/batch', async (req: Request, res
     }
 
     // Get current max order
-    const existingChapters = await db
+    const existingChapters = await novelsDb
       .select()
       .from(chaptersTable)
       .where(eq(chaptersTable.novelId, novelId))
@@ -368,7 +368,7 @@ router.post('/external/novels/:novelId/chapters/batch', async (req: Request, res
       if (!ch || !ch.title) continue;
 
       const order = typeof ch.order === 'number' ? ch.order : startOrder + i;
-      const row = await db
+      const row = await novelsDb
         .insert(chaptersTable)
         .values({
           id: ch.id || crypto.randomUUID(),
@@ -386,7 +386,7 @@ router.post('/external/novels/:novelId/chapters/batch', async (req: Request, res
     }
 
     // Update novel updatedAt
-    await db
+    await novelsDb
       .update(novelsTable)
       .set({ updatedAt: new Date() })
       .where(eq(novelsTable.id, novelId));

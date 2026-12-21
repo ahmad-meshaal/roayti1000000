@@ -5,7 +5,7 @@ import {
   triggerBackgroundModerationSweep,
 } from '../lib/imageModeration';
 import { Router } from 'express';
-import { db } from '@workspace/db';
+import { db, novelsDb } from '@workspace/db';
 import {
   usersTable,
   novelsTable,
@@ -150,7 +150,7 @@ router.post('/users', async (req, res) => {
 
         if (oldUid !== newUid) {
           try {
-            await db.update(novelsTable).set({ authorUid: newUid }).where(eq(novelsTable.authorUid, oldUid));
+            await novelsDb.update(novelsTable).set({ authorUid: newUid }).where(eq(novelsTable.authorUid, oldUid));
             await db.update(followsTable).set({ followerUid: newUid }).where(eq(followsTable.followerUid, oldUid));
             await db.update(followsTable).set({ followedUid: newUid }).where(eq(followsTable.followedUid, oldUid));
             await db.update(libraryTable).set({ uid: newUid }).where(eq(libraryTable.uid, oldUid));
@@ -341,7 +341,7 @@ router.get('/users/:uid/stats', async (req, res) => {
     const [followersCount, followingCount, novelsCount, libraryCount] = await Promise.all([
       db.select({ count: sql<number>`count(*)` }).from(followsTable).where(eq(followsTable.followedUid, uid)),
       db.select({ count: sql<number>`count(*)` }).from(followsTable).where(eq(followsTable.followerUid, uid)),
-      db.select({ count: sql<number>`count(*)` }).from(novelsTable).where(eq(novelsTable.authorUid, uid)),
+      novelsDb.select({ count: sql<number>`count(*)` }).from(novelsTable).where(eq(novelsTable.authorUid, uid)),
       db.select({ count: sql<number>`count(*)` }).from(libraryTable).where(eq(libraryTable.uid, uid)),
     ]);
     res.json({

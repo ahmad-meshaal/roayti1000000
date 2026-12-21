@@ -200,12 +200,112 @@ function initPGlite() {
   }
   return (0, import_pglite2.drizzle)(client, { schema: schema_exports });
 }
+function createPgPool(connectionString, label) {
+  const pool = new import_pg.default.Pool({
+    connectionString,
+    ssl: { rejectUnauthorized: false },
+    connectionTimeoutMillis: 1e4,
+    max: 10
+  });
+  pool.on("error", (err) => {
+    console.warn(`${label} pool background error handled:`, err?.message || err);
+  });
+  pool.on("connect", (c) => {
+    c.query('SET search_path TO public, "$user"').catch(() => {
+    });
+  });
+  return pool;
+}
+async function migrateNovelsAndChaptersFromPrimaryToSecondary(opts) {
+  if (!useSeparateNovelsPg || !activeNovelsDb || !novelsPgPool) {
+    throw new Error("Secondary Novels database (NOVELS_DATABASE_URL) is not connected.");
+  }
+  await novelsPgPool.query(NOVELS_ONLY_DDL);
+  const primary = activeDb || initPGlite();
+  const sourceNovels = await primary.select().from(novelsTable).catch(() => []);
+  const sourceChapters = await primary.select().from(chaptersTable).catch(() => []);
+  let migratedNovels = 0;
+  for (const novel of sourceNovels) {
+    const res = await activeNovelsDb.insert(novelsTable).values(novel).onConflictDoNothing({ target: novelsTable.id }).returning({ id: novelsTable.id });
+    if (res.length > 0) migratedNovels++;
+  }
+  let migratedChapters = 0;
+  const CHUNK_SIZE = 50;
+  for (let i = 0; i < sourceChapters.length; i += CHUNK_SIZE) {
+    const chunk = sourceChapters.slice(i, i + CHUNK_SIZE);
+    const res = await activeNovelsDb.insert(chaptersTable).values(chunk).onConflictDoNothing({ target: chaptersTable.id }).returning({ id: chaptersTable.id });
+    migratedChapters += res.length;
+  }
+  const secNovelsRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.novels");
+  const secChaptersRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.chapters");
+  const secondaryNovelsCount = Number(secNovelsRes.rows?.[0]?.count || 0);
+  const secondaryChaptersCount = Number(secChaptersRes.rows?.[0]?.count || 0);
+  let removedFromPrimary = false;
+  if (opts?.removeFromPrimaryAfterVerify && secondaryNovelsCount >= sourceNovels.length && secondaryChaptersCount >= sourceChapters.length) {
+    await primary.delete(chaptersTable);
+    await primary.delete(novelsTable);
+    removedFromPrimary = true;
+  }
+  return {
+    migratedNovels,
+    migratedChapters,
+    primaryNovelsCount: sourceNovels.length,
+    primaryChaptersCount: sourceChapters.length,
+    secondaryNovelsCount,
+    secondaryChaptersCount,
+    removedFromPrimary
+  };
+}
+async function ensureSecondaryNovelsDbReady(isPrimaryPg, primaryPool, pgliteClient) {
+  if (!useSeparateNovelsPg || !novelsPgPool || !activeNovelsDb) return;
+  try {
+    console.log("Testing Secondary Novels PostgreSQL connection (Prisma Postgres)...");
+    await novelsPgPool.query("SELECT 1");
+    console.log("Secondary Novels PostgreSQL connection confirmed healthy.");
+  } catch (err) {
+    console.warn("Secondary Novels PostgreSQL connection failed (" + (err?.message || err) + "). Falling back to primary DB.");
+    try {
+      novelsPgPool.end().catch(() => {
+      });
+    } catch (_) {
+    }
+    novelsPgPool = null;
+    activeNovelsDb = null;
+    useSeparateNovelsPg = false;
+    return;
+  }
+  try {
+    await novelsPgPool.query(NOVELS_ONLY_DDL);
+    const secNovelsCountRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.novels");
+    const secChaptersCountRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.chapters");
+    const secNovelsCount = Number(secNovelsCountRes.rows?.[0]?.count || 0);
+    const secChaptersCount = Number(secChaptersCountRes.rows?.[0]?.count || 0);
+    if (secNovelsCount === 0 || secChaptersCount === 0) {
+      let primaryHasNovels = false;
+      try {
+        const pq = isPrimaryPg && primaryPool ? await primaryPool.query("SELECT COUNT(*)::int AS count FROM public.novels") : pgliteClient ? await pgliteClient.query("SELECT COUNT(*)::int AS count FROM novels") : null;
+        primaryHasNovels = Number(pq?.rows?.[0]?.count || 0) > 0;
+      } catch (_) {
+      }
+      if (primaryHasNovels) {
+        const result = await migrateNovelsAndChaptersFromPrimaryToSecondary({ removeFromPrimaryAfterVerify: false });
+        console.log(
+          `[DualDB] Auto-migrated novels & chapters from Primary DB -> Prisma DB: +${result.migratedNovels} novels, +${result.migratedChapters} chapters (total in Prisma DB: ${result.secondaryNovelsCount} novels, ${result.secondaryChaptersCount} chapters).`
+        );
+      }
+    } else {
+      console.log(`Secondary Novels DB ready (${secNovelsCount} novels, ${secChaptersCount} chapters).`);
+    }
+  } catch (err) {
+    console.error("[DualDB] Error initializing secondary Novels PostgreSQL schema/migration:", err);
+  }
+}
 async function ensureDbReady() {
-  const syncRoles = async (pg2, pool, pgliteClient) => {
+  const syncRoles = async (pgMode, pool, pgliteClient) => {
     try {
       const demoteOthersSql = "UPDATE users SET role = 'user' WHERE email NOT ILIKE '%ahmad.meshaal.2040%' AND email NOT ILIKE '%ahnad.meshaal.2040%';";
       const updateAdminSql = "UPDATE users SET role = 'admin' WHERE email ILIKE '%ahmad.meshaal.2040%' OR email ILIKE '%ahnad.meshaal.2040%';";
-      if (pg2 && pool) {
+      if (pgMode && pool) {
         await pool.query(demoteOthersSql);
         await pool.query(updateAdminSql);
       } else if (pgliteClient) {
@@ -223,11 +323,11 @@ async function ensureDbReady() {
     let isPg = usePg && !!pgPool;
     if (isPg && pgPool) {
       try {
-        console.log("Testing PostgreSQL connection...");
+        console.log("Testing Primary PostgreSQL connection...");
         await pgPool.query("SELECT 1");
-        console.log("PostgreSQL connection confirmed healthy.");
+        console.log("Primary PostgreSQL connection confirmed healthy.");
       } catch (connErr) {
-        console.warn("PostgreSQL connection failed (" + (connErr?.message || connErr) + ").");
+        console.warn("Primary PostgreSQL connection failed (" + (connErr?.message || connErr) + ").");
         console.warn("Gracefully shutting down dead PostgreSQL pool and switching to PGlite.");
         try {
           pgPool.end().catch(() => {
@@ -240,86 +340,92 @@ async function ensureDbReady() {
         activeDb = initPGlite();
       }
     }
+    let primaryPopulated = false;
     try {
-      const q = isPg && pgPool ? await pgPool.query("SELECT COUNT(*)::int as count FROM novels") : client ? await client.query("SELECT COUNT(*)::int as count FROM novels") : null;
-      if (q && q.rows && q.rows[0] && (q.rows[0].count > 0 || q.rows[0].count === 0)) {
-        if (q.rows[0].count > 0) {
-          console.log(`Database is already populated with ${q.rows[0].count} novels. Skipping seed.`);
-          return;
-        }
+      const q = isPg && pgPool ? await pgPool.query("SELECT COUNT(*)::int as count FROM users") : client ? await client.query("SELECT COUNT(*)::int as count FROM users") : null;
+      if (q && q.rows && q.rows[0] && q.rows[0].count > 0) {
+        console.log(`Primary database is already populated with ${q.rows[0].count} users. Skipping seed.`);
+        primaryPopulated = true;
       }
     } catch (_) {
     }
-    const currentDir = typeof __dirname !== "undefined" ? __dirname : import_meta.url ? import_path.default.dirname((0, import_url.fileURLToPath)(import_meta.url)) : process.cwd();
-    const getSqlFilePath = (filename) => {
-      const candidates = [
-        import_path.default.join(process.cwd(), filename),
-        import_path.default.join(process.cwd(), "dist", filename),
-        import_path.default.join(currentDir, filename),
-        import_path.default.join(currentDir, "..", filename),
-        import_path.default.join(currentDir, "..", "..", "..", "..", filename)
-      ];
-      for (const p of candidates) {
-        if (p && import_fs.default.existsSync(p)) return p;
-      }
-      return null;
-    };
-    const fullSqlPath = getSqlFilePath("roayti-FULL-DATABASE.sql");
-    if (fullSqlPath) {
-      console.log(`Creating database tables from ${fullSqlPath}...`);
-      const fullSql = import_fs.default.readFileSync(fullSqlPath, "utf8");
-      const cleanedSql = fullSql.split("\n").filter((line) => !line.trim().startsWith("\\")).join("\n");
-      if (isPg && pgPool) {
-        try {
-          await pgPool.query(cleanedSql);
-          console.log("PostgreSQL schema created successfully.");
-        } catch (err) {
-          console.error("Error running DDL on PostgreSQL:", err);
+    if (!primaryPopulated) {
+      const currentDir = typeof __dirname !== "undefined" ? __dirname : import_meta.url ? import_path.default.dirname((0, import_url.fileURLToPath)(import_meta.url)) : process.cwd();
+      const getSqlFilePath = (filename) => {
+        const candidates = [
+          import_path.default.join(process.cwd(), filename),
+          import_path.default.join(process.cwd(), "dist", filename),
+          import_path.default.join(currentDir, filename),
+          import_path.default.join(currentDir, "..", filename),
+          import_path.default.join(currentDir, "..", "..", "..", "..", filename)
+        ];
+        for (const p of candidates) {
+          if (p && import_fs.default.existsSync(p)) return p;
         }
-      } else if (client) {
-        const createTableRegex = /CREATE TABLE public\.[^;]+;/gs;
-        const createTables = cleanedSql.match(createTableRegex) || [];
-        for (const ddl of createTables) {
+        return null;
+      };
+      const fullSqlPath = getSqlFilePath("roayti-FULL-DATABASE.sql");
+      if (fullSqlPath) {
+        console.log(`Creating primary database tables from ${fullSqlPath}...`);
+        const fullSql = import_fs.default.readFileSync(fullSqlPath, "utf8");
+        const cleanedSql = fullSql.split("\n").filter((line) => !line.trim().startsWith("\\")).join("\n");
+        if (isPg && pgPool) {
           try {
-            await client.exec(ddl);
+            await pgPool.query(cleanedSql);
+            console.log("Primary PostgreSQL schema created successfully.");
           } catch (err) {
-            console.error("Error creating table in PGlite:", err);
+            console.error("Error running DDL on Primary PostgreSQL:", err);
           }
-        }
-        console.log("PGlite schema created successfully.");
-      }
-    }
-    const cleanSqlPath = getSqlFilePath("clean_inserts_perfect.sql");
-    if (cleanSqlPath) {
-      console.log(`Loading seed data from ${cleanSqlPath}...`);
-      const cleanSql = import_fs.default.readFileSync(cleanSqlPath, "utf8");
-      const statements = cleanSql.split("-- STATEMENT_END --");
-      let successCount = 0;
-      let errorCount = 0;
-      for (let i = 0; i < statements.length; i++) {
-        const stmt = statements[i].trim();
-        if (!stmt) continue;
-        try {
-          if (isPg && pgPool) {
-            await pgPool.query(stmt);
-          } else if (client) {
-            await client.exec(stmt);
+        } else if (client) {
+          const createTableRegex = /CREATE TABLE public\.[^;]+;/gs;
+          const createTables = cleanedSql.match(createTableRegex) || [];
+          for (const ddl of createTables) {
+            try {
+              await client.exec(ddl);
+            } catch (err) {
+              console.error("Error creating table in PGlite:", err);
+            }
           }
-          successCount++;
-        } catch (err) {
-          errorCount++;
-        }
-        if (i % 20 === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 5));
+          console.log("PGlite schema created successfully.");
         }
       }
-      console.log(`Database populated successfully! Success: ${successCount}, Errors: ${errorCount}`);
+      const cleanSqlPath = getSqlFilePath("clean_inserts_perfect.sql");
+      if (cleanSqlPath) {
+        console.log(`Loading seed data from ${cleanSqlPath}...`);
+        const cleanSql = import_fs.default.readFileSync(cleanSqlPath, "utf8");
+        const statements = cleanSql.split("-- STATEMENT_END --");
+        let successCount = 0;
+        let errorCount = 0;
+        for (let i = 0; i < statements.length; i++) {
+          const stmt = statements[i].trim();
+          if (!stmt) continue;
+          const isNovelOrChapterInsert = stmt.startsWith("INSERT INTO public.novels") || stmt.startsWith("INSERT INTO public.chapters");
+          try {
+            if (isNovelOrChapterInsert && useSeparateNovelsPg && novelsPgPool) {
+              await novelsPgPool.query(NOVELS_ONLY_DDL);
+              await novelsPgPool.query(stmt);
+            } else if (isPg && pgPool) {
+              await pgPool.query(stmt);
+            } else if (client) {
+              await client.exec(stmt);
+            }
+            successCount++;
+          } catch (err) {
+            errorCount++;
+          }
+          if (i % 20 === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+        }
+        console.log(`Database populated successfully! Success: ${successCount}, Errors: ${errorCount}`);
+      }
     }
     await syncRoles(isPg, pgPool, client);
+    await ensureSecondaryNovelsDbReady(isPg, pgPool, client);
   })();
   return initPromise;
 }
-var import_pglite, import_pglite2, import_node_postgres, import_pg, import_path, import_fs, import_url, import_meta, client, pgPool, activeDb, usePg, dbUrl, db, initPromise;
+var import_pglite, import_pglite2, import_node_postgres, import_pg, import_path, import_fs, import_url, import_meta, client, pgPool, activeDb, usePg, novelsPgPool, activeNovelsDb, useSeparateNovelsPg, dbUrl, rawNovelsDbUrl, NOVELS_ONLY_DDL, db, novelsDb, initPromise;
 var init_src = __esm({
   "lib/lib/db/src/index.ts"() {
     import_pglite = require("@electric-sql/pglite");
@@ -342,25 +448,61 @@ var init_src = __esm({
     pgPool = null;
     activeDb = null;
     usePg = false;
-    dbUrl = process.env.DATABASE_URL;
+    novelsPgPool = null;
+    activeNovelsDb = null;
+    useSeparateNovelsPg = false;
+    dbUrl = (process.env.DATABASE_URL || "").trim();
+    rawNovelsDbUrl = (process.env.NOVELS_DATABASE_URL || process.env.PRISMA_DATABASE_URL || process.env.NOVELS_PRISMA_DATABASE_URL || "").trim();
+    NOVELS_ONLY_DDL = `
+CREATE TABLE IF NOT EXISTS public.novels (
+    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+    author_uid text NOT NULL,
+    author_name text DEFAULT ''::text,
+    author_photo text DEFAULT ''::text,
+    title text NOT NULL,
+    genre text DEFAULT 'drama'::text,
+    summary text DEFAULT ''::text,
+    cover_image text DEFAULT ''::text,
+    status text DEFAULT 'draft'::text,
+    likes_count integer DEFAULT 0,
+    views_count integer DEFAULT 0,
+    shares_count integer DEFAULT 0,
+    language text DEFAULT 'ar'::text,
+    violence_level text DEFAULT 'none'::text,
+    moral_tone text DEFAULT 'neutral'::text,
+    font_family text DEFAULT 'var(--font-serif)'::text,
+    font_size text DEFAULT '1.125rem'::text,
+    text_align text DEFAULT 'right'::text,
+    line_height text DEFAULT '1.75'::text,
+    previous_part_id text,
+    terabox_link text DEFAULT ''::text,
+    created_at timestamp without time zone DEFAULT now(),
+    updated_at timestamp without time zone DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.chapters (
+    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+    novel_id text NOT NULL,
+    title text NOT NULL,
+    content text DEFAULT ''::text,
+    description text DEFAULT ''::text,
+    "order" integer DEFAULT 0,
+    created_at timestamp without time zone DEFAULT now(),
+    updated_at timestamp without time zone DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_novels_author_uid ON public.novels (author_uid);
+CREATE INDEX IF NOT EXISTS idx_novels_status_updated ON public.novels (status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chapters_novel_id_order ON public.chapters (novel_id, "order");
+`;
     if (dbUrl) {
       try {
-        pgPool = new import_pg.default.Pool({
-          connectionString: dbUrl,
-          ssl: { rejectUnauthorized: false },
-          connectionTimeoutMillis: 4e3
-        });
-        pgPool.on("error", (err) => {
-          console.warn("PostgreSQL pool background error handled:", err?.message || err);
-        });
-        pgPool.on("connect", (client2) => {
-          client2.query('SET search_path TO public, "$user"');
-        });
+        pgPool = createPgPool(dbUrl, "Primary DB");
         activeDb = (0, import_node_postgres.drizzle)(pgPool, { schema: schema_exports });
         usePg = true;
-        console.log("Configured PostgreSQL connection pool with error handler.");
+        console.log("Configured Primary PostgreSQL connection pool (users/social/app data).");
       } catch (err) {
-        console.error("Failed to create PostgreSQL pool, falling back to PGlite:", err);
+        console.error("Failed to create Primary PostgreSQL pool, falling back to PGlite:", err);
         activeDb = initPGlite();
         usePg = false;
       }
@@ -368,9 +510,39 @@ var init_src = __esm({
       activeDb = initPGlite();
       usePg = false;
     }
+    if (rawNovelsDbUrl) {
+      if (rawNovelsDbUrl.startsWith("prisma+postgres://")) {
+        console.warn(
+          "[DualDB] NOVELS_DATABASE_URL uses prisma+postgres:// Accelerate URL. Please provide the Direct TCP postgres:// connection string from Prisma Console so pg/Drizzle can connect directly."
+        );
+      } else {
+        try {
+          novelsPgPool = createPgPool(rawNovelsDbUrl, "Novels Prisma DB");
+          activeNovelsDb = (0, import_node_postgres.drizzle)(novelsPgPool, {
+            schema: {
+              novelsTable,
+              chaptersTable
+            }
+          });
+          useSeparateNovelsPg = true;
+          console.log("Configured Secondary Novels/Chapters PostgreSQL pool (Prisma Postgres).");
+        } catch (err) {
+          console.error("Failed to create Secondary Novels PostgreSQL pool, falling back to primary DB:", err);
+          activeNovelsDb = null;
+          useSeparateNovelsPg = false;
+        }
+      }
+    }
     db = new Proxy({}, {
       get(_target, prop) {
         const current = activeDb || initPGlite();
+        const val = current[prop];
+        return typeof val === "function" ? val.bind(current) : val;
+      }
+    });
+    novelsDb = new Proxy({}, {
+      get(_target, prop) {
+        const current = useSeparateNovelsPg && activeNovelsDb ? activeNovelsDb : activeDb || initPGlite();
         const val = current[prop];
         return typeof val === "function" ? val.bind(current) : val;
       }
@@ -452,7 +624,7 @@ async function generateSitemapXml(hostUrl) {
 `;
   const publishedNovelIds = /* @__PURE__ */ new Set();
   try {
-    const novels = await db.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
+    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
     for (const novel of novels) {
       if (!novel.id) continue;
       publishedNovelIds.add(novel.id);
@@ -513,7 +685,7 @@ async function generateSitemapXml(hostUrl) {
   <!-- \u2500\u2500 3. \u0641\u0635\u0648\u0644 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 (Chapters of Published Novels) \u2500\u2500 -->
 `;
   try {
-    const chapters = await db.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
+    const chapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
     const filteredChapters = chapters.filter((ch) => publishedNovelIds.has(ch.novelId));
     for (const ch of filteredChapters) {
       if (!ch.id || !ch.novelId) continue;
@@ -587,9 +759,9 @@ async function generateSitemapHtml(hostUrl) {
     baseUrl = hostUrl.replace(/\/$/, "");
     if (!baseUrl.startsWith("http")) baseUrl = `https://${baseUrl}`;
   }
-  const novels = await db.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
+  const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
   const publishedNovelIds = new Set(novels.map((n) => n.id));
-  const allChapters = await db.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
+  const allChapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
   const chapters = allChapters.filter((ch) => publishedNovelIds.has(ch.novelId));
   const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
   return `<!DOCTYPE html>
@@ -729,9 +901,9 @@ var init_sitemap = __esm({
     router13.get("/sitemap-data", async (req, res) => {
       try {
         const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-        const novels = await db.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
+        const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
         const publishedNovelIds = new Set(novels.map((n) => n.id));
-        const allChapters = await db.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
+        const allChapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
         const chapters = allChapters.filter((ch) => publishedNovelIds.has(ch.novelId));
         const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
         res.json({
@@ -2245,7 +2417,7 @@ async function decideModerationRequest({
     const novelId = reqRow.novel_id;
     const novelTitle = reqRow.novel_title;
     if (imageType === "novel_cover" && novelId) {
-      await db.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(novelsTable.id, novelId));
+      await novelsDb.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(novelsTable.id, novelId));
     } else if (imageType === "banner" && userUid) {
       await db.update(usersTable).set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, userUid));
     } else if (userUid) {
@@ -2283,7 +2455,7 @@ async function decideModerationRequest({
 async function syncBlackAvatarAcrossUserContent(userUid) {
   try {
     await db.update(usersTable).set({ photoURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, userUid));
-    await db.update(novelsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where((0, import_drizzle_orm.eq)(novelsTable.authorUid, userUid));
+    await novelsDb.update(novelsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where((0, import_drizzle_orm.eq)(novelsTable.authorUid, userUid));
     await db.update(commentsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where((0, import_drizzle_orm.eq)(commentsTable.authorUid, userUid));
   } catch (err) {
     console.warn("[Moderation] Failed syncing black avatar across content:", err);
@@ -2321,7 +2493,7 @@ function triggerBackgroundModerationSweep(extraApiKey) {
           });
         }
       }
-      const novels = await db.select().from(novelsTable).limit(200);
+      const novels = await novelsDb.select().from(novelsTable).limit(200);
       for (const novel of novels) {
         if (novel.coverImage && !isImageAlreadyVerifiedClean(novel.coverImage)) {
           await queueImageForAdminApproval({
@@ -2487,7 +2659,7 @@ async function restoreUnapprovedBlackenedImages() {
         else clearedUnrecoverableBlack++;
       }
     }
-    const allNovels = await db.select().from(novelsTable);
+    const allNovels = await novelsDb.select().from(novelsTable);
     for (const novel of allNovels) {
       const updates = {};
       if (isBlackReplacementImage(novel.coverImage) && !approvedSet.has(`${novel.authorUid}:novel_cover:${novel.id}`)) {
@@ -2510,7 +2682,7 @@ async function restoreUnapprovedBlackenedImages() {
         updates.authorPhoto = isBlackReplacementImage(restoredAuthorPhoto) ? "" : restoredAuthorPhoto;
       }
       if (Object.keys(updates).length > 0) {
-        await db.update(novelsTable).set({ ...updates, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(novelsTable.id, novel.id));
+        await novelsDb.update(novelsTable).set({ ...updates, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(novelsTable.id, novel.id));
       }
     }
     const allComments = await db.select().from(commentsTable).catch(() => []);
@@ -2637,7 +2809,7 @@ router5.post("/users", async (req, res) => {
         const newUid = data.uid;
         if (oldUid !== newUid) {
           try {
-            await db.update(novelsTable).set({ authorUid: newUid }).where((0, import_drizzle_orm2.eq)(novelsTable.authorUid, oldUid));
+            await novelsDb.update(novelsTable).set({ authorUid: newUid }).where((0, import_drizzle_orm2.eq)(novelsTable.authorUid, oldUid));
             await db.update(followsTable).set({ followerUid: newUid }).where((0, import_drizzle_orm2.eq)(followsTable.followerUid, oldUid));
             await db.update(followsTable).set({ followedUid: newUid }).where((0, import_drizzle_orm2.eq)(followsTable.followedUid, oldUid));
             await db.update(libraryTable).set({ uid: newUid }).where((0, import_drizzle_orm2.eq)(libraryTable.uid, oldUid));
@@ -2776,7 +2948,7 @@ router5.get("/users/:uid/stats", async (req, res) => {
     const [followersCount, followingCount, novelsCount, libraryCount] = await Promise.all([
       db.select({ count: import_drizzle_orm2.sql`count(*)` }).from(followsTable2).where((0, import_drizzle_orm2.eq)(followsTable2.followedUid, uid)),
       db.select({ count: import_drizzle_orm2.sql`count(*)` }).from(followsTable2).where((0, import_drizzle_orm2.eq)(followsTable2.followerUid, uid)),
-      db.select({ count: import_drizzle_orm2.sql`count(*)` }).from(novelsTable).where((0, import_drizzle_orm2.eq)(novelsTable.authorUid, uid)),
+      novelsDb.select({ count: import_drizzle_orm2.sql`count(*)` }).from(novelsTable).where((0, import_drizzle_orm2.eq)(novelsTable.authorUid, uid)),
       db.select({ count: import_drizzle_orm2.sql`count(*)` }).from(libraryTable2).where((0, import_drizzle_orm2.eq)(libraryTable2.uid, uid))
     ]);
     res.json({
@@ -2831,7 +3003,7 @@ router6.get("/novels", async (req, res) => {
     if (authorUid) conditions.push((0, import_drizzle_orm3.eq)(novelsTable.authorUid, authorUid));
     if (status) conditions.push((0, import_drizzle_orm3.eq)(novelsTable.status, status));
     if (language && language !== "all") conditions.push((0, import_drizzle_orm3.eq)(novelsTable.language, language));
-    const results = conditions.length ? await db.select().from(novelsTable).where((0, import_drizzle_orm3.and)(...conditions)).orderBy((0, import_drizzle_orm3.desc)(novelsTable.updatedAt)) : await db.select().from(novelsTable).orderBy((0, import_drizzle_orm3.desc)(novelsTable.updatedAt));
+    const results = conditions.length ? await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm3.and)(...conditions)).orderBy((0, import_drizzle_orm3.desc)(novelsTable.updatedAt)) : await novelsDb.select().from(novelsTable).orderBy((0, import_drizzle_orm3.desc)(novelsTable.updatedAt));
     const sanitizedResults = results.map((n) => ({
       ...n,
       title: sanitizeIslamicContent(n.title),
@@ -2846,7 +3018,7 @@ router6.get("/novels", async (req, res) => {
 router6.get("/novels/:id", async (req, res) => {
   try {
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
-    const rows = await db.select().from(novelsTable).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id)).limit(1);
+    const rows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id)).limit(1);
     if (!rows.length) return res.status(404).json({ error: "Novel not found" });
     const novel = rows[0];
     queueNovelCoverForReviewInBackground(novel, extraApiKey);
@@ -2867,7 +3039,7 @@ router6.post("/novels", async (req, res) => {
     const novelId = data.id || crypto.randomUUID();
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.summary) data.summary = sanitizeIslamicContent(data.summary);
-    const inserted = await db.insert(novelsTable).values({
+    const inserted = await novelsDb.insert(novelsTable).values({
       id: novelId,
       ...data,
       createdAt: /* @__PURE__ */ new Date(),
@@ -2888,7 +3060,7 @@ router6.put("/novels/:id", async (req, res) => {
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.summary) data.summary = sanitizeIslamicContent(data.summary);
-    const rows = await db.update(novelsTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id)).returning();
+    const rows = await novelsDb.update(novelsTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id)).returning();
     if (!rows.length) return res.status(404).json({ error: "Novel not found" });
     queueNovelCoverForReviewInBackground(rows[0], extraApiKey);
     res.json(rows[0]);
@@ -2899,13 +3071,13 @@ router6.put("/novels/:id", async (req, res) => {
 });
 router6.delete("/novels/:id", async (req, res) => {
   try {
-    const { chaptersTable: chaptersTable2, charactersTable: charactersTable2, worldNotesTable: worldNotesTable2, commentsTable: commentsTable2, likesTable: lt } = await Promise.resolve().then(() => (init_schema(), schema_exports));
-    await db.delete(chaptersTable2).where((0, import_drizzle_orm3.eq)(chaptersTable2.novelId, req.params.id));
+    const { charactersTable: charactersTable2, worldNotesTable: worldNotesTable2, commentsTable: commentsTable2, likesTable: lt } = await Promise.resolve().then(() => (init_schema(), schema_exports));
+    await novelsDb.delete(chaptersTable).where((0, import_drizzle_orm3.eq)(chaptersTable.novelId, req.params.id));
     await db.delete(charactersTable2).where((0, import_drizzle_orm3.eq)(charactersTable2.novelId, req.params.id));
     await db.delete(worldNotesTable2).where((0, import_drizzle_orm3.eq)(worldNotesTable2.novelId, req.params.id));
     await db.delete(commentsTable2).where((0, import_drizzle_orm3.eq)(commentsTable2.novelId, req.params.id));
     await db.delete(lt).where((0, import_drizzle_orm3.eq)(lt.novelId, req.params.id));
-    await db.delete(novelsTable).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+    await novelsDb.delete(novelsTable).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -2919,11 +3091,11 @@ router6.post("/novels/:id/like", async (req, res) => {
     const existing = await db.select().from(likesTable).where((0, import_drizzle_orm3.and)((0, import_drizzle_orm3.eq)(likesTable.novelId, req.params.id), (0, import_drizzle_orm3.eq)(likesTable.uid, uid))).limit(1);
     if (existing.length) {
       await db.delete(likesTable).where((0, import_drizzle_orm3.and)((0, import_drizzle_orm3.eq)(likesTable.novelId, req.params.id), (0, import_drizzle_orm3.eq)(likesTable.uid, uid)));
-      await db.update(novelsTable).set({ likesCount: import_drizzle_orm3.sql`${novelsTable.likesCount} - 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+      await novelsDb.update(novelsTable).set({ likesCount: import_drizzle_orm3.sql`${novelsTable.likesCount} - 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
       return res.json({ liked: false });
     }
     await db.insert(likesTable).values({ novelId: req.params.id, uid });
-    await db.update(novelsTable).set({ likesCount: import_drizzle_orm3.sql`${novelsTable.likesCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+    await novelsDb.update(novelsTable).set({ likesCount: import_drizzle_orm3.sql`${novelsTable.likesCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
     res.json({ liked: true });
   } catch (e) {
     req.log.error(e);
@@ -2943,7 +3115,7 @@ router6.get("/novels/:id/liked", async (req, res) => {
 });
 router6.post("/novels/:id/view", async (req, res) => {
   try {
-    await db.update(novelsTable).set({ viewsCount: import_drizzle_orm3.sql`${novelsTable.viewsCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+    await novelsDb.update(novelsTable).set({ viewsCount: import_drizzle_orm3.sql`${novelsTable.viewsCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -2952,7 +3124,7 @@ router6.post("/novels/:id/view", async (req, res) => {
 });
 router6.post("/novels/:id/share", async (req, res) => {
   try {
-    await db.update(novelsTable).set({ sharesCount: import_drizzle_orm3.sql`${novelsTable.sharesCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+    await novelsDb.update(novelsTable).set({ sharesCount: import_drizzle_orm3.sql`${novelsTable.sharesCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -2969,7 +3141,7 @@ var import_drizzle_orm4 = require("drizzle-orm");
 var router7 = (0, import_express7.Router)();
 router7.get("/novels/:novelId/chapters", async (req, res) => {
   try {
-    const rows = await db.select().from(chaptersTable).where((0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm4.asc)(chaptersTable.order));
+    const rows = await novelsDb.select().from(chaptersTable).where((0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm4.asc)(chaptersTable.order));
     const sanitizedRows = rows.map((r) => ({
       ...r,
       title: sanitizeIslamicContent(r.title),
@@ -2984,7 +3156,7 @@ router7.get("/novels/:novelId/chapters", async (req, res) => {
 });
 router7.get("/novels/:novelId/chapters/:id", async (req, res) => {
   try {
-    const rows = await db.select().from(chaptersTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId))).limit(1);
+    const rows = await novelsDb.select().from(chaptersTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId))).limit(1);
     if (!rows.length) return res.status(404).json({ error: "Chapter not found" });
     const chapter = rows[0];
     res.json({
@@ -3004,7 +3176,7 @@ router7.post("/novels/:novelId/chapters", async (req, res) => {
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.content) data.content = sanitizeIslamicContent(data.content);
     if (data.description) data.description = sanitizeIslamicContent(data.description);
-    const inserted = await db.insert(chaptersTable).values({
+    const inserted = await novelsDb.insert(chaptersTable).values({
       id: data.id || crypto.randomUUID(),
       ...data,
       createdAt: /* @__PURE__ */ new Date(),
@@ -3025,7 +3197,7 @@ router7.put("/novels/:novelId/chapters/:id", async (req, res) => {
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.content) data.content = sanitizeIslamicContent(data.content);
     if (data.description) data.description = sanitizeIslamicContent(data.description);
-    const rows = await db.update(chaptersTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId))).returning();
+    const rows = await novelsDb.update(chaptersTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId))).returning();
     if (!rows.length) return res.status(404).json({ error: "Chapter not found" });
     res.json(rows[0]);
   } catch (e) {
@@ -3035,7 +3207,7 @@ router7.put("/novels/:novelId/chapters/:id", async (req, res) => {
 });
 router7.delete("/novels/:novelId/chapters/:id", async (req, res) => {
   try {
-    await db.delete(chaptersTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId)));
+    await novelsDb.delete(chaptersTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId)));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -3410,7 +3582,7 @@ router14.post("/external/auth/login", async (req, res) => {
         message: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A \u0623\u0648 \u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u0623\u0648 \u0645\u0639\u0631\u0641 \u0627\u0644\u0643\u0627\u062A\u0628."
       });
     }
-    const novelsCount = await db.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid));
+    const novelsCount = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid));
     res.json({
       success: true,
       message: `\u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0628\u0646\u062C\u0627\u062D! \u0645\u0631\u062D\u0628\u0627\u064B \u0628\u0643 \u064A\u0627 ${author.displayName}`,
@@ -3439,7 +3611,7 @@ router14.post("/external/auth/verify", async (req, res) => {
         message: "\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0640 API \u0623\u0648 \u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0643\u0627\u062A\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0623\u0648 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F. \u064A\u0631\u062C\u0649 \u062A\u0632\u0648\u064A\u062F \u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0643\u0627\u062A\u0628 \u0627\u0644\u0635\u062D\u064A\u062D."
       });
     }
-    const novelsCount = await db.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid));
+    const novelsCount = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid));
     res.json({
       success: true,
       message: `\u0645\u0631\u062D\u0628\u0627\u064B \u0628\u0643\u060C ${author.displayName}`,
@@ -3468,7 +3640,7 @@ router14.get("/external/my-novels", async (req, res) => {
         message: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D: \u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644 \u0623\u0648 \u0625\u0631\u0633\u0627\u0644 \u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0640 API"
       });
     }
-    const novels = await db.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid)).orderBy((0, import_drizzle_orm11.desc)(novelsTable.updatedAt));
+    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid)).orderBy((0, import_drizzle_orm11.desc)(novelsTable.updatedAt));
     res.json({
       success: true,
       novels
@@ -3518,7 +3690,7 @@ router14.post("/external/import", async (req, res) => {
     const violenceLevel = novelData.violenceLevel || "none";
     const moralTone = novelData.moralTone || "neutral";
     const teraboxLink = novelData.teraboxLink || "";
-    const insertedNovel = await db.insert(novelsTable).values({
+    const insertedNovel = await novelsDb.insert(novelsTable).values({
       id: novelId,
       authorUid: author.uid,
       authorName: author.displayName || "\u0643\u0627\u062A\u0628",
@@ -3545,7 +3717,7 @@ router14.post("/external/import", async (req, res) => {
         const chapterTitle = sanitizeIslamicContent(ch.title.trim());
         const chapterContent = sanitizeIslamicContent(ch.content || ch.text || ch.body || "");
         const chapterDesc = sanitizeIslamicContent(ch.description || ch.summary || "");
-        const inserted = await db.insert(chaptersTable).values({
+        const inserted = await novelsDb.insert(chaptersTable).values({
           id: chapterId,
           novelId,
           title: chapterTitle,
@@ -3602,7 +3774,7 @@ router14.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
       });
     }
     const { novelId } = req.params;
-    const existingNovel = await db.select().from(novelsTable).where((0, import_drizzle_orm11.and)((0, import_drizzle_orm11.eq)(novelsTable.id, novelId), (0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid))).limit(1);
+    const existingNovel = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.and)((0, import_drizzle_orm11.eq)(novelsTable.id, novelId), (0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid))).limit(1);
     if (!existingNovel.length) {
       return res.status(404).json({
         success: false,
@@ -3618,14 +3790,14 @@ router14.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
         message: "\u064A\u062C\u0628 \u0625\u0631\u0633\u0627\u0644 \u0645\u0635\u0641\u0648\u0641\u0629 \u0641\u0635\u0648\u0644 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0641\u0635\u0644 \u0648\u0627\u062D\u062F \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644."
       });
     }
-    const existingChapters = await db.select().from(chaptersTable).where((0, import_drizzle_orm11.eq)(chaptersTable.novelId, novelId)).orderBy((0, import_drizzle_orm11.desc)(chaptersTable.order)).limit(1);
+    const existingChapters = await novelsDb.select().from(chaptersTable).where((0, import_drizzle_orm11.eq)(chaptersTable.novelId, novelId)).orderBy((0, import_drizzle_orm11.desc)(chaptersTable.order)).limit(1);
     let startOrder = existingChapters.length && existingChapters[0].order ? existingChapters[0].order + 1 : 1;
     const insertedChapters = [];
     for (let i = 0; i < chapters.length; i++) {
       const ch = chapters[i];
       if (!ch || !ch.title) continue;
       const order = typeof ch.order === "number" ? ch.order : startOrder + i;
-      const row = await db.insert(chaptersTable).values({
+      const row = await novelsDb.insert(chaptersTable).values({
         id: ch.id || import_crypto3.default.randomUUID(),
         novelId,
         title: sanitizeIslamicContent(ch.title.trim()),
@@ -3637,7 +3809,7 @@ router14.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
       }).returning();
       insertedChapters.push(row[0]);
     }
-    await db.update(novelsTable).set({ updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm11.eq)(novelsTable.id, novelId));
+    await novelsDb.update(novelsTable).set({ updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm11.eq)(novelsTable.id, novelId));
     res.status(201).json({
       success: true,
       message: `\u062A\u0645 \u0625\u0636\u0627\u0641\u0629 ${insertedChapters.length} \u0641\u0635\u0644 \u062C\u062F\u064A\u062F \u0644\u0631\u0648\u0627\u064A\u0629 "${existingNovel[0].title}" \u0628\u0646\u062C\u0627\u062D!`,
@@ -3925,13 +4097,13 @@ router16.post("/admin/moderate-user-image", async (req, res) => {
     let resolvedUid = targetUid;
     let novelTitle;
     if (imageType === "novel_cover" && novelId) {
-      const nRows = await db.select().from(novelsTable).where((0, import_drizzle_orm13.eq)(novelsTable.id, novelId)).limit(1);
+      const nRows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm13.eq)(novelsTable.id, novelId)).limit(1);
       if (!nRows.length) {
         return res.status(404).json({ error: "\u0627\u0644\u0631\u0648\u0627\u064A\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629" });
       }
       resolvedUid = resolvedUid || nRows[0].authorUid;
       novelTitle = nRows[0].title;
-      await db.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm13.eq)(novelsTable.id, novelId));
+      await novelsDb.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm13.eq)(novelsTable.id, novelId));
     } else if (imageType === "banner") {
       await db.update(usersTable).set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm13.eq)(usersTable.uid, resolvedUid));
     } else {
@@ -3973,7 +4145,7 @@ router16.post("/admin/scan-all-images", async (req, res) => {
       });
     }
     const allUsers = await db.select().from(usersTable);
-    const allNovels = await db.select().from(novelsTable);
+    const allNovels = await novelsDb.select().from(novelsTable);
     let scannedImages = 0;
     let aiVerifiedCount = 0;
     let flaggedCount = 0;
@@ -4210,7 +4382,7 @@ Sitemap: ${proto}://${host}/sitemap.xml
         }
         if (novelId) {
           try {
-            const rows = await db.select().from(novelsTable).where((0, import_drizzle_orm14.eq)(novelsTable.id, novelId)).limit(1);
+            const rows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm14.eq)(novelsTable.id, novelId)).limit(1);
             if (rows.length > 0) {
               const novel = rows[0];
               if (novel.status !== "published") {

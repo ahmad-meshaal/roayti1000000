@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import { db } from "@workspace/db";
+import { db, novelsDb } from "@workspace/db";
 import {
   usersTable,
   novelsTable,
@@ -655,7 +655,7 @@ export async function decideModerationRequest({
     const novelTitle = reqRow.novel_title as string | undefined;
 
     if (imageType === "novel_cover" && novelId) {
-      await db
+      await novelsDb
         .update(novelsTable)
         .set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
         .where(eq(novelsTable.id, novelId));
@@ -711,7 +711,7 @@ export async function syncBlackAvatarAcrossUserContent(userUid: string) {
       .update(usersTable)
       .set({ photoURL: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
       .where(eq(usersTable.uid, userUid));
-    await db
+    await novelsDb
       .update(novelsTable)
       .set({ authorPhoto: BLACK_REPLACEMENT_IMAGE })
       .where(eq(novelsTable.authorUid, userUid));
@@ -763,7 +763,7 @@ export function triggerBackgroundModerationSweep(extraApiKey?: string) {
         }
       }
 
-      const novels = await db.select().from(novelsTable).limit(200);
+      const novels = await novelsDb.select().from(novelsTable).limit(200);
       for (const novel of novels) {
         if (novel.coverImage && !isImageAlreadyVerifiedClean(novel.coverImage)) {
           await queueImageForAdminApproval({
@@ -990,7 +990,7 @@ export async function restoreUnapprovedBlackenedImages(): Promise<{
     }
 
     // 2. Restore all blackened novel covers and authorPhotos
-    const allNovels = await db.select().from(novelsTable);
+    const allNovels = await novelsDb.select().from(novelsTable);
     for (const novel of allNovels) {
       const updates: Record<string, any> = {};
 
@@ -1029,7 +1029,7 @@ export async function restoreUnapprovedBlackenedImages(): Promise<{
       }
 
       if (Object.keys(updates).length > 0) {
-        await db
+        await novelsDb
           .update(novelsTable)
           .set({ ...updates, updatedAt: new Date() })
           .where(eq(novelsTable.id, novel.id));

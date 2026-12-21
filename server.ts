@@ -4,7 +4,7 @@ import fs from "fs";
 import { createServer as createViteServer } from "vite";
 import apiApp from "./api-server/src/app";
 import { generateSitemapXml } from "./api-server/src/routes/sitemap";
-import { db } from "@workspace/db";
+import { db, novelsDb } from "@workspace/db";
 import { novelsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { sanitizeIslamicContent } from "./api-server/src/lib/sanitizer";
@@ -107,7 +107,7 @@ async function startServer() {
 
         if (novelId) {
           try {
-            const rows = await db.select().from(novelsTable).where(eq(novelsTable.id, novelId)).limit(1);
+            const rows = await novelsDb.select().from(novelsTable).where(eq(novelsTable.id, novelId)).limit(1);
             if (rows.length > 0) {
               const novel = rows[0];
 

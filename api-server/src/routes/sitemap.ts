@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { db } from "@workspace/db";
+import { db, novelsDb } from "@workspace/db";
 import { novelsTable, chaptersTable, usersTable } from "@workspace/db/schema";
 import { desc, eq } from "drizzle-orm";
 
@@ -85,7 +85,7 @@ async function generateSitemapXml(hostUrl: string): Promise<string> {
   xml += `\n  <!-- ── 2. الروايات والقصص المنشورة فقط (Published Novels Only) ── -->\n`;
   const publishedNovelIds = new Set<string>();
   try {
-    const novels = await db.select().from(novelsTable).where(eq(novelsTable.status, "published")).orderBy(desc(novelsTable.updatedAt));
+    const novels = await novelsDb.select().from(novelsTable).where(eq(novelsTable.status, "published")).orderBy(desc(novelsTable.updatedAt));
     for (const novel of novels) {
       if (!novel.id) continue;
       publishedNovelIds.add(novel.id);
@@ -134,7 +134,7 @@ async function generateSitemapXml(hostUrl: string): Promise<string> {
   // 3. Chapters of Published Novels ONLY
   xml += `\n  <!-- ── 3. فصول الروايات المنشورة (Chapters of Published Novels) ── -->\n`;
   try {
-    const chapters = await db.select().from(chaptersTable).orderBy(desc(chaptersTable.updatedAt));
+    const chapters = await novelsDb.select().from(chaptersTable).orderBy(desc(chaptersTable.updatedAt));
     const filteredChapters = chapters.filter(ch => publishedNovelIds.has(ch.novelId));
     for (const ch of filteredChapters) {
       if (!ch.id || !ch.novelId) continue;
@@ -201,9 +201,9 @@ async function generateSitemapHtml(hostUrl: string): Promise<string> {
     if (!baseUrl.startsWith("http")) baseUrl = `https://${baseUrl}`;
   }
 
-  const novels = await db.select().from(novelsTable).where(eq(novelsTable.status, "published")).orderBy(desc(novelsTable.updatedAt));
+  const novels = await novelsDb.select().from(novelsTable).where(eq(novelsTable.status, "published")).orderBy(desc(novelsTable.updatedAt));
   const publishedNovelIds = new Set(novels.map(n => n.id));
-  const allChapters = await db.select().from(chaptersTable).orderBy(desc(chaptersTable.updatedAt));
+  const allChapters = await novelsDb.select().from(chaptersTable).orderBy(desc(chaptersTable.updatedAt));
   const chapters = allChapters.filter(ch => publishedNovelIds.has(ch.novelId));
   const users = await db.select().from(usersTable).orderBy(desc(usersTable.updatedAt));
 
@@ -319,9 +319,9 @@ router.get(["/sitemap.html", "/sitemap-view"], async (req, res) => {
 router.get("/sitemap-data", async (req, res) => {
   try {
     const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-    const novels = await db.select().from(novelsTable).where(eq(novelsTable.status, "published")).orderBy(desc(novelsTable.updatedAt));
+    const novels = await novelsDb.select().from(novelsTable).where(eq(novelsTable.status, "published")).orderBy(desc(novelsTable.updatedAt));
     const publishedNovelIds = new Set(novels.map(n => n.id));
-    const allChapters = await db.select().from(chaptersTable).orderBy(desc(chaptersTable.updatedAt));
+    const allChapters = await novelsDb.select().from(chaptersTable).orderBy(desc(chaptersTable.updatedAt));
     const chapters = allChapters.filter(ch => publishedNovelIds.has(ch.novelId));
     const users = await db.select().from(usersTable).orderBy(desc(usersTable.updatedAt));
 

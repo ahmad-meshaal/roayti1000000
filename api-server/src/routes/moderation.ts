@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { db } from "@workspace/db";
+import { db, novelsDb } from "@workspace/db";
 import { usersTable, novelsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { isAdminEmail } from "./notifications";
@@ -177,7 +177,7 @@ router.post("/admin/moderate-user-image", async (req, res) => {
     let novelTitle: string | undefined;
 
     if (imageType === "novel_cover" && novelId) {
-      const nRows = await db
+      const nRows = await novelsDb
         .select()
         .from(novelsTable)
         .where(eq(novelsTable.id, novelId))
@@ -188,7 +188,7 @@ router.post("/admin/moderate-user-image", async (req, res) => {
       resolvedUid = resolvedUid || nRows[0].authorUid;
       novelTitle = nRows[0].title;
 
-      await db
+      await novelsDb
         .update(novelsTable)
         .set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: new Date() })
         .where(eq(novelsTable.id, novelId));
@@ -249,7 +249,7 @@ router.post("/admin/scan-all-images", async (req, res) => {
     }
 
     const allUsers = await db.select().from(usersTable);
-    const allNovels = await db.select().from(novelsTable);
+    const allNovels = await novelsDb.select().from(novelsTable);
 
     let scannedImages = 0;
     let aiVerifiedCount = 0;
