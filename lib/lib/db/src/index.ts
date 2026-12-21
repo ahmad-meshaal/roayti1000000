@@ -448,6 +448,24 @@ export async function ensureDbReady() {
     }
 
     await syncRoles(isPg, pgPool, client);
+
+    // Ensure view analytics table exists on Primary DB (for weekly/monthly/yearly Most Read rankings)
+    const VIEWS_LOG_DDL = `
+      CREATE TABLE IF NOT EXISTS public.novel_views_log (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        novel_id text NOT NULL,
+        viewed_at timestamp without time zone DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_novel_views_log_period ON public.novel_views_log (viewed_at DESC, novel_id);
+    `;
+    try {
+      if (isPg && pgPool) {
+        await pgPool.query(VIEWS_LOG_DDL);
+      } else if (client) {
+        await client.exec(VIEWS_LOG_DDL);
+      }
+    } catch (_) {}
+
     await ensureSecondaryNovelsDbReady(isPg, pgPool, client);
   })();
 

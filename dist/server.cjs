@@ -421,6 +421,22 @@ async function ensureDbReady() {
       }
     }
     await syncRoles(isPg, pgPool, client);
+    const VIEWS_LOG_DDL = `
+      CREATE TABLE IF NOT EXISTS public.novel_views_log (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        novel_id text NOT NULL,
+        viewed_at timestamp without time zone DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_novel_views_log_period ON public.novel_views_log (viewed_at DESC, novel_id);
+    `;
+    try {
+      if (isPg && pgPool) {
+        await pgPool.query(VIEWS_LOG_DDL);
+      } else if (client) {
+        await client.exec(VIEWS_LOG_DDL);
+      }
+    } catch (_) {
+    }
     await ensureSecondaryNovelsDbReady(isPg, pgPool, client);
   })();
   return initPromise;
@@ -2965,6 +2981,7 @@ router5.get("/users/:uid/stats", async (req, res) => {
 var users_default = router5;
 
 // api-server/src/routes/novels.ts
+var import_crypto3 = __toESM(require("crypto"), 1);
 var import_express6 = require("express");
 init_src();
 init_schema();
@@ -3015,6 +3032,33 @@ router6.get("/novels", async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
+router6.get("/novels/period-views", async (req, res) => {
+  try {
+    const rawPeriod = String(req.query.period || "all").toLowerCase();
+    if (rawPeriod !== "week" && rawPeriod !== "month" && rawPeriod !== "year") {
+      return res.json({ period: "all", counts: {}, totalLogged: 0 });
+    }
+    const days = rawPeriod === "week" ? 7 : rawPeriod === "month" ? 30 : 365;
+    const sinceDate = new Date(Date.now() - days * 24 * 60 * 60 * 1e3);
+    const result = await db.execute(
+      import_drizzle_orm3.sql`SELECT novel_id, COUNT(*)::int AS cnt FROM novel_views_log WHERE viewed_at >= ${sinceDate} GROUP BY novel_id`
+    ).catch(() => ({ rows: [] }));
+    const counts = {};
+    let totalLogged = 0;
+    for (const row of result?.rows || []) {
+      const nId = String(row.novel_id || "");
+      const cnt = Number(row.cnt || 0);
+      if (nId && cnt > 0) {
+        counts[nId] = cnt;
+        totalLogged += cnt;
+      }
+    }
+    res.json({ period: rawPeriod, counts, totalLogged });
+  } catch (e) {
+    req.log.error(e);
+    res.json({ period: "all", counts: {}, totalLogged: 0 });
+  }
+});
 router6.get("/novels/:id", async (req, res) => {
   try {
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
@@ -3036,7 +3080,7 @@ router6.post("/novels", async (req, res) => {
   try {
     const data = { ...req.body };
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
-    const novelId = data.id || crypto.randomUUID();
+    const novelId = data.id || import_crypto3.default.randomUUID();
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.summary) data.summary = sanitizeIslamicContent(data.summary);
     const inserted = await novelsDb.insert(novelsTable).values({
@@ -3116,6 +3160,10 @@ router6.get("/novels/:id/liked", async (req, res) => {
 router6.post("/novels/:id/view", async (req, res) => {
   try {
     await novelsDb.update(novelsTable).set({ viewsCount: import_drizzle_orm3.sql`${novelsTable.viewsCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+    await db.execute(
+      import_drizzle_orm3.sql`INSERT INTO novel_views_log (id, novel_id, viewed_at) VALUES (${import_crypto3.default.randomUUID()}, ${req.params.id}, NOW())`
+    ).catch(() => {
+    });
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -3529,7 +3577,7 @@ var import_express14 = require("express");
 init_src();
 init_schema();
 var import_drizzle_orm11 = require("drizzle-orm");
-var import_crypto3 = __toESM(require("crypto"), 1);
+var import_crypto4 = __toESM(require("crypto"), 1);
 var router14 = (0, import_express14.Router)();
 async function authenticateAuthor(req) {
   let token = "";
@@ -3557,9 +3605,9 @@ async function authenticateAuthor(req) {
     user = await db.select().from(usersTable).where((0, import_drizzle_orm11.eq)(usersTable.username, token.toLowerCase())).limit(1);
   }
   if (!user.length && token.includes("@")) {
-    const newUid = "user_" + import_crypto3.default.randomUUID().replace(/-/g, "").substring(0, 24);
+    const newUid = "user_" + import_crypto4.default.randomUUID().replace(/-/g, "").substring(0, 24);
     const authorName = req.body && (req.body.authorName || req.body.author && req.body.author.displayName) || token.split("@")[0];
-    const username = "writer_" + import_crypto3.default.randomBytes(3).toString("hex");
+    const username = "writer_" + import_crypto4.default.randomBytes(3).toString("hex");
     const created = await db.insert(usersTable).values({
       uid: newUid,
       email: token.toLowerCase(),
@@ -3669,7 +3717,7 @@ router14.post("/external/import", async (req, res) => {
         message: "\u062D\u0642\u0644 \u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 (title \u0623\u0648 novel.title) \u0645\u0637\u0644\u0648\u0628 \u0648\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0631\u0643\u0647 \u0641\u0627\u0631\u063A\u0627\u064B."
       });
     }
-    const novelId = novelData.id || import_crypto3.default.randomUUID();
+    const novelId = novelData.id || import_crypto4.default.randomUUID();
     const novelTitle = sanitizeIslamicContent(novelData.title.trim());
     const novelGenre = novelData.genre || Array.isArray(novelData.genres) && novelData.genres[0] || "drama";
     const novelSummary = sanitizeIslamicContent(novelData.summary || novelData.description || "");
@@ -3712,7 +3760,7 @@ router14.post("/external/import", async (req, res) => {
       for (let i = 0; i < chaptersData.length; i++) {
         const ch = chaptersData[i];
         if (!ch || !ch.title) continue;
-        const chapterId = ch.id || import_crypto3.default.randomUUID();
+        const chapterId = ch.id || import_crypto4.default.randomUUID();
         const chapterOrder = typeof ch.order === "number" ? ch.order : typeof ch.chapterNumber === "number" ? ch.chapterNumber : i + 1;
         const chapterTitle = sanitizeIslamicContent(ch.title.trim());
         const chapterContent = sanitizeIslamicContent(ch.content || ch.text || ch.body || "");
@@ -3798,7 +3846,7 @@ router14.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
       if (!ch || !ch.title) continue;
       const order = typeof ch.order === "number" ? ch.order : startOrder + i;
       const row = await novelsDb.insert(chaptersTable).values({
-        id: ch.id || import_crypto3.default.randomUUID(),
+        id: ch.id || import_crypto4.default.randomUUID(),
         novelId,
         title: sanitizeIslamicContent(ch.title.trim()),
         content: sanitizeIslamicContent(ch.content || ""),

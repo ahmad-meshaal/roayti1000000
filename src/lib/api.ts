@@ -68,6 +68,8 @@ export const likeNovel = (id: string, uid: string) => req<{ liked: boolean }>(`/
 export const isLiked = (id: string, uid: string) => req<{ liked: boolean }>(`/novels/${id}/liked?uid=${uid}`);
 export const viewNovel = (id: string) => req<any>(`/novels/${id}/view`, { method: 'POST', body: '{}' });
 export const shareNovel = (id: string) => req<any>(`/novels/${id}/share`, { method: 'POST', body: '{}' });
+export const getNovelPeriodViews = (period: 'week' | 'month' | 'year') =>
+  req<{ period: string; counts: Record<string, number>; totalLogged: number }>(`/novels/period-views?period=${encodeURIComponent(period)}`);
 
 // ─── Chapters ────────────────────────────────────────────────────────────────
 export const getChapters = (novelId: string) => req<any[]>(`/novels/${novelId}/chapters`);

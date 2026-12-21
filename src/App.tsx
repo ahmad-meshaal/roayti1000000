@@ -137,6 +137,7 @@ import {
   LogOut, 
   ChevronRight, 
   ChevronLeft,
+  ChevronDown,
   PenTool, 
   Users, 
   Sparkles, 
@@ -204,9 +205,8 @@ import {
 import { motion, AnimatePresence } from './lib/motion';
 import Markdown from 'react-markdown';
 import { useTranslation } from 'react-i18next';
-import { jsPDF } from 'jspdf';
-import html2canvas from 'html2canvas';
 import ReactQuill from 'react-quill-new';
+import { exportNovelToPdf } from './utils/pdfExport';
 import { marked } from 'marked';
 import TurndownService from 'turndown';
 import { 
@@ -1908,6 +1908,10 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
   const [novels, setNovels] = useState<Novel[]>([]);
   const [publicNovels, setPublicNovels] = useState<Novel[]>([]);
   const [exploreLanguageFilter, setExploreLanguageFilter] = useState<'all' | 'ar' | 'en' | 'most-read'>('all');
+  const [mostReadPeriod, setMostReadPeriod] = useState<'all' | 'week' | 'month' | 'year'>('all');
+  const [showMostReadDropdown, setShowMostReadDropdown] = useState(false);
+  const [periodViewCounts, setPeriodViewCounts] = useState<Record<string, number>>({});
+  const [loadingPeriodViews, setLoadingPeriodViews] = useState(false);
   const [publicUsers, setPublicUsers] = useState<UserProfile[]>([]);
   const [follows, setFollows] = useState<Follow[]>([]);
   const [followingProfiles, setFollowingProfiles] = useState<UserProfile[]>([]);
@@ -2039,6 +2043,26 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
           .catch(e => console.warn('Profile creation failed:', e));
       });
   }, [clerkUser?.id]);
+
+  useEffect(() => {
+    if ((exploreLanguageFilter === 'most-read' || view === 'most-read') && mostReadPeriod !== 'all') {
+      let cancelled = false;
+      setLoadingPeriodViews(true);
+      api.getNovelPeriodViews(mostReadPeriod)
+        .then((res) => {
+          if (!cancelled) setPeriodViewCounts(res?.counts || {});
+        })
+        .catch(() => {
+          if (!cancelled) setPeriodViewCounts({});
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingPeriodViews(false);
+        });
+      return () => { cancelled = true; };
+    } else {
+      setPeriodViewCounts({});
+    }
+  }, [exploreLanguageFilter, view, mostReadPeriod]);
 
   // Load user profile (fallback refresh when effectiveUserId changes)
   useEffect(() => {
@@ -2415,7 +2439,8 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
   const incrementStat = async (novelId: string, stat: 'likesCount' | 'viewsCount' | 'sharesCount') => {
     try {
       if (stat === 'viewsCount') {
-        const viewedKey = `viewed_${novelId}`;
+        const today = new Date().toISOString().slice(0, 10);
+        const viewedKey = `viewed_${novelId}_${today}`;
         if (localStorage.getItem(viewedKey)) return;
         localStorage.setItem(viewedKey, 'true');
       }
@@ -2909,90 +2934,156 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
                   <h2 className="text-4xl font-serif font-bold">{t('explore')}</h2>
                   <p className="text-black/50">{t('explore_slogan')}</p>
                 </div>
-                <div className="flex bg-black/5 p-1 rounded-full w-fit">
+                <div className="relative flex flex-wrap items-center bg-black/5 p-1 rounded-full w-fit gap-0.5">
                   <button 
-                    onClick={() => setExploreLanguageFilter('all')}
-                    className={`px-4 py-1 rounded-full text-xs font-bold transition-all ${exploreLanguageFilter === 'all' ? 'bg-white shadow-sm' : 'opacity-50 hover:opacity-100'}`}
+                    onClick={() => { setExploreLanguageFilter('all'); setShowMostReadDropdown(false); }}
+                    className={`px-4 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${exploreLanguageFilter === 'all' ? 'bg-white shadow-sm' : 'opacity-50 hover:opacity-100'}`}
                   >
                     {t('all_languages', 'الكل')}
                   </button>
+                  <div className="relative flex items-center">
+                    <button 
+                      onClick={() => {
+                        if (exploreLanguageFilter !== 'most-read') {
+                          setExploreLanguageFilter('most-read');
+                          setShowMostReadDropdown(true);
+                        } else {
+                          setShowMostReadDropdown(prev => !prev);
+                        }
+                      }}
+                      className={`px-4 py-1 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${exploreLanguageFilter === 'most-read' ? 'bg-white shadow-sm' : 'opacity-50 hover:opacity-100'}`}
+                    >
+                      <span>{t('most_read_label', 'الأكثر قراءة')}</span>
+                      {exploreLanguageFilter === 'most-read' && (
+                        <>
+                          <span className="text-[10px] opacity-60 font-medium">
+                            ({mostReadPeriod === 'week' ? 'بالأسبوع' : mostReadPeriod === 'month' ? 'بالشهر' : mostReadPeriod === 'year' ? 'بالسنة' : 'الكل'})
+                          </span>
+                          <ChevronDown size={13} className={`transition-transform duration-200 ${showMostReadDropdown ? 'rotate-180' : ''}`} />
+                        </>
+                      )}
+                    </button>
+                    {exploreLanguageFilter === 'most-read' && showMostReadDropdown && (
+                      <div className="absolute top-full mt-2 right-0 z-40 min-w-[165px] rounded-xl border border-black/10 bg-white p-1.5 shadow-xl">
+                        {([
+                          { key: 'week', label: 'بالأسبوع (آخر 7 أيام)' },
+                          { key: 'month', label: 'بالشهر (آخر 30 يوماً)' },
+                          { key: 'year', label: 'بالسنة (آخر 12 شهراً)' },
+                          { key: 'all', label: 'كل الأوقات' },
+                        ] as const).map(opt => (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => {
+                              setMostReadPeriod(opt.key);
+                              setShowMostReadDropdown(false);
+                            }}
+                            className={`w-full text-right px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center justify-between cursor-pointer ${
+                              mostReadPeriod === opt.key ? 'bg-black text-white' : 'text-black/75 hover:bg-black/5'
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                            {mostReadPeriod === opt.key && <Check size={12} />}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <button 
-                    onClick={() => setExploreLanguageFilter('most-read')}
-                    className={`px-4 py-1 rounded-full text-xs font-bold transition-all ${exploreLanguageFilter === 'most-read' ? 'bg-white shadow-sm' : 'opacity-50 hover:opacity-100'}`}
-                  >
-                    الأكثر قراءة
-                  </button>
-                  <button 
-                    onClick={() => setExploreLanguageFilter('ar')}
-                    className={`px-4 py-1 rounded-full text-xs font-bold transition-all ${exploreLanguageFilter === 'ar' ? 'bg-white shadow-sm' : 'opacity-50 hover:opacity-100'}`}
+                    onClick={() => { setExploreLanguageFilter('ar'); setShowMostReadDropdown(false); }}
+                    className={`px-4 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${exploreLanguageFilter === 'ar' ? 'bg-white shadow-sm' : 'opacity-50 hover:opacity-100'}`}
                   >
                     العربية
                   </button>
                   <button 
-                    onClick={() => setExploreLanguageFilter('en')}
-                    className={`px-4 py-1 rounded-full text-xs font-bold transition-all ${exploreLanguageFilter === 'en' ? 'bg-white shadow-sm' : 'opacity-50 hover:opacity-100'}`}
+                    onClick={() => { setExploreLanguageFilter('en'); setShowMostReadDropdown(false); }}
+                    className={`px-4 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${exploreLanguageFilter === 'en' ? 'bg-white shadow-sm' : 'opacity-50 hover:opacity-100'}`}
                   >
                     English
                   </button>
                 </div>
               </div>
 
-              <div className="grid gap-8 grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-                {(exploreLanguageFilter === 'most-read'
-                  ? [...publicNovels].sort((a, b) => ((b as any).viewsCount || 0) - ((a as any).viewsCount || 0))
-                  : publicNovels.filter(n => exploreLanguageFilter === 'all' || n.language === exploreLanguageFilter || (!n.language && exploreLanguageFilter === 'ar'))
-                ).map(novel => (
-                  <div 
-                    key={novel.id} 
-                    onClick={() => {
-                      setSelectedNovel(novel);
-                      setView('novel');
-                    }}
-                    className="flex flex-col gap-3 group cursor-pointer"
-                  >
-                    <div className="aspect-[2/3] w-full bg-black/5 flex items-center justify-center border border-black/5 overflow-hidden shadow-sm transition-all hover:shadow-xl hover:-translate-y-1">
-                      {novel.coverImage ? (
-                        <img src={novel.coverImage} alt={novel.title} className="h-full w-full object-cover transition-transform group-hover:scale-105" referrerPolicy="no-referrer" />
-                      ) : (
-                        <Logo size={48} className="opacity-10" />
-                      )}
-                    </div>
-                    <div className="text-right">
-                      <div className="mb-1 flex items-center justify-between">
-                        <span className="text-[8px] uppercase tracking-widest text-black/40 font-bold">{t(novel.genre)}</span>
-                        <div className="flex items-center gap-2 text-[8px] font-bold text-black/20">
-                          <Eye size={8} /> {novel.viewsCount || 0}
+              {(() => {
+                const filteredExploreNovels = exploreLanguageFilter === 'most-read'
+                  ? filterAndSortMostReadNovels(publicNovels, mostReadPeriod, periodViewCounts)
+                  : publicNovels.filter(n => exploreLanguageFilter === 'all' || n.language === exploreLanguageFilter || (!n.language && exploreLanguageFilter === 'ar'));
+
+                return (
+                  <div className="grid gap-8 grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                    {filteredExploreNovels.map(novel => (
+                      <div 
+                        key={novel.id} 
+                        onClick={() => {
+                          setSelectedNovel(novel);
+                          setView('novel');
+                        }}
+                        className="flex flex-col gap-3 group cursor-pointer"
+                      >
+                        <div className="aspect-[2/3] w-full bg-black/5 flex items-center justify-center border border-black/5 overflow-hidden shadow-sm transition-all hover:shadow-xl hover:-translate-y-1">
+                          {novel.coverImage ? (
+                            <img src={novel.coverImage} alt={novel.title} className="h-full w-full object-cover transition-transform group-hover:scale-105" referrerPolicy="no-referrer" />
+                          ) : (
+                            <Logo size={48} className="opacity-10" />
+                          )}
+                        </div>
+                        <div className="text-right">
+                          <div className="mb-1 flex items-center justify-between">
+                            <span className="text-[8px] uppercase tracking-widest text-black/40 font-bold">{t(novel.genre)}</span>
+                            <div className="flex items-center gap-1.5 text-[8px] font-bold text-black/30">
+                              <Eye size={8} />
+                              {exploreLanguageFilter === 'most-read' && mostReadPeriod !== 'all'
+                                ? (periodViewCounts[novel.id] ?? novel.viewsCount ?? 0)
+                                : (novel.viewsCount || 0)}
+                            </div>
+                          </div>
+                          <h3 className="mb-1 text-sm font-bold line-clamp-1 leading-tight">{novel.title}</h3>
+                          <button 
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedProfileUid(novel.authorUid);
+                              setView('profile');
+                            }}
+                            className="text-[10px] font-medium opacity-30 hover:opacity-100 hover:underline transition-opacity"
+                          >
+                            {novel.authorName}
+                          </button>
+                          {novel.createdAt && (
+                            <p className="text-[9px] text-black/20 mt-0.5">
+                              {(() => { try { const d = novel.createdAt?.toDate ? novel.createdAt.toDate() : new Date(novel.createdAt); return d.toLocaleDateString('ar', { year: 'numeric', month: 'short' }); } catch { return ''; } })()}
+                            </p>
+                          )}
                         </div>
                       </div>
-                      <h3 className="mb-1 text-sm font-bold line-clamp-1 leading-tight">{novel.title}</h3>
-                      <button 
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedProfileUid(novel.authorUid);
-                          setView('profile');
-                        }}
-                        className="text-[10px] font-medium opacity-30 hover:opacity-100 hover:underline transition-opacity"
-                      >
-                        {novel.authorName}
-                      </button>
-                      {novel.createdAt && (
-                        <p className="text-[9px] text-black/20 mt-0.5">
-                          {(() => { try { const d = novel.createdAt?.toDate ? novel.createdAt.toDate() : new Date(novel.createdAt); return d.toLocaleDateString('ar', { year: 'numeric', month: 'short' }); } catch { return ''; } })()}
+                    ))}
+                    {filteredExploreNovels.length === 0 && (
+                      <div className="col-span-full flex flex-col items-center justify-center py-20 text-black/40">
+                        <Logo size={64} className="mb-4 opacity-10" />
+                        <p className="text-sm font-medium mb-3">
+                          {exploreLanguageFilter === 'most-read' && mostReadPeriod !== 'all'
+                            ? (loadingPeriodViews
+                              ? 'جاري تحميل إحصائيات القراءة...'
+                              : mostReadPeriod === 'week'
+                                ? 'لا توجد قراءات أو روايات نشطة خلال هذا الأسبوع حتى الآن.'
+                                : mostReadPeriod === 'month'
+                                  ? 'لا توجد قراءات أو روايات نشطة خلال هذا الشهر حتى الآن.'
+                                  : 'لا توجد قراءات أو روايات نشطة خلال هذه السنة حتى الآن.')
+                            : t('no_published_novels')}
                         </p>
-                      )}
-                    </div>
+                        {exploreLanguageFilter === 'most-read' && mostReadPeriod !== 'all' && !loadingPeriodViews && (
+                          <button
+                            type="button"
+                            onClick={() => setMostReadPeriod('all')}
+                            className="monochrome-button-outline px-4 py-1.5 text-xs cursor-pointer"
+                          >
+                            عرض الأكثر قراءة في كل الأوقات
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
-                ))}
-                {(exploreLanguageFilter === 'most-read'
-                  ? publicNovels
-                  : publicNovels.filter(n => exploreLanguageFilter === 'all' || n.language === exploreLanguageFilter || (!n.language && exploreLanguageFilter === 'ar'))
-                ).length === 0 && (
-                  <div className="col-span-full flex flex-col items-center justify-center py-20 text-black/30">
-                    <Logo size={64} className="mb-4 opacity-10" />
-                    <p className="text-sm">{t('no_published_novels')}</p>
-                  </div>
-                )}
-              </div>
+                );
+              })()}
             </motion.div>
           )}
 
@@ -3018,6 +3109,9 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
             >
               <MostReadView
                 novels={publicNovels}
+                period={mostReadPeriod}
+                setPeriod={setMostReadPeriod}
+                periodViewCounts={periodViewCounts}
                 onOpenNovel={(novel) => {
                   setSelectedNovel(novel);
                   setView('novel');
@@ -3291,10 +3385,6 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
         message={confirmModal.message}
       />
 
-      <div id="pdf-export-content" className="fixed top-0 left-0 -z-[100] overflow-hidden pointer-events-none" style={{ width: '800px' }}>
-        {/* This div will be populated dynamically during PDF export */}
-      </div>
-
       <AnimatePresence>
         {toast && (
           <motion.div 
@@ -3355,38 +3445,118 @@ const MobileNav = ({ view, setView, t, userId, setSelectedProfileUid, isPro }: {
 
 // --- Most Read View ---
 
+function filterAndSortMostReadNovels(
+  novels: Novel[],
+  period: 'all' | 'week' | 'month' | 'year',
+  periodViewCounts: Record<string, number>
+): Novel[] {
+  if (period === 'all') {
+    return [...novels].sort((a, b) => ((b as any).viewsCount || 0) - ((a as any).viewsCount || 0));
+  }
+  const days = period === 'week' ? 7 : period === 'month' ? 30 : 365;
+  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+  const getTimeMs = (val: any) => {
+    try {
+      if (!val) return 0;
+      const d = val?.toDate ? val.toDate() : new Date(val);
+      return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+    } catch {
+      return 0;
+    }
+  };
+  return novels
+    .filter((n) => {
+      const pv = periodViewCounts[n.id] || 0;
+      if (pv > 0) return true;
+      const lastActivity = Math.max(getTimeMs(n.updatedAt), getTimeMs(n.createdAt));
+      return lastActivity >= cutoff;
+    })
+    .sort((a, b) => {
+      const pa = periodViewCounts[a.id] || 0;
+      const pb = periodViewCounts[b.id] || 0;
+      if (pb !== pa) return pb - pa;
+      return ((b as any).viewsCount || 0) - ((a as any).viewsCount || 0);
+    });
+}
+
 const MostReadView = ({ 
   novels, 
+  period,
+  setPeriod,
+  periodViewCounts,
   onOpenNovel, 
   setSelectedProfileUid, 
   setView 
 }: { 
   novels: Novel[], 
+  period: 'all' | 'week' | 'month' | 'year',
+  setPeriod: (p: 'all' | 'week' | 'month' | 'year') => void,
+  periodViewCounts: Record<string, number>,
   onOpenNovel: (n: Novel) => void,
   setSelectedProfileUid: (uid: string) => void,
   setView: (v: any) => void
 }) => {
   const { i18n } = useTranslation();
   const isRtl = i18n.language === 'ar';
+  const [dropdownOpen, setDropdownOpen] = useState(false);
 
-  const sorted = [...novels]
-    .sort((a, b) => ((b as any).viewsCount || 0) - ((a as any).viewsCount || 0))
-    .slice(0, 20);
+  const sorted = filterAndSortMostReadNovels(novels, period, periodViewCounts).slice(0, 20);
 
   const medalColors = ['#C9A84C', '#A0A0A0', '#A0715A'];
+  const periodLabel = period === 'week'
+    ? (isRtl ? 'بالأسبوع' : 'This Week')
+    : period === 'month'
+      ? (isRtl ? 'بالشهر' : 'This Month')
+      : period === 'year'
+        ? (isRtl ? 'بالسنة' : 'This Year')
+        : (isRtl ? 'كل الأوقات' : 'All Time');
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
-      <div className="mb-10 sm:mb-14">
-        <div className="flex items-center gap-3 mb-2">
-          <TrendingUp size={28} strokeWidth={1.5} className="opacity-60" />
-          <h2 className="text-3xl sm:text-4xl font-serif font-bold tracking-tight">
-            {isRtl ? 'الأكثر قراءة' : 'Most Read'}
-          </h2>
+      <div className="mb-10 sm:mb-14 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-3 mb-2">
+            <TrendingUp size={28} strokeWidth={1.5} className="opacity-60" />
+            <h2 className="text-3xl sm:text-4xl font-serif font-bold tracking-tight">
+              {isRtl ? 'الأكثر قراءة' : 'Most Read'}
+            </h2>
+          </div>
+          <p className="text-black/40 text-sm">
+            {isRtl ? 'الروايات التي استقطبت أكبر عدد من القراء' : 'Stories that captivated the most readers'}
+          </p>
         </div>
-        <p className="text-black/40 text-sm">
-          {isRtl ? 'الروايات التي استقطبت أكبر عدد من القراء' : 'Stories that captivated the most readers'}
-        </p>
+        <div className="relative w-fit">
+          <button
+            type="button"
+            onClick={() => setDropdownOpen(prev => !prev)}
+            className="flex items-center gap-2 rounded-full border border-black/15 bg-white px-4 py-2 text-xs font-bold shadow-xs hover:border-black/40 cursor-pointer"
+          >
+            <span>{periodLabel}</span>
+            <ChevronDown size={14} className={`transition-transform duration-200 ${dropdownOpen ? 'rotate-180' : ''}`} />
+          </button>
+          {dropdownOpen && (
+            <div className="absolute top-full mt-2 right-0 z-30 min-w-[165px] rounded-xl border border-black/10 bg-white p-1.5 shadow-xl">
+              {([
+                { key: 'week', label: isRtl ? 'بالأسبوع (آخر 7 أيام)' : 'This Week' },
+                { key: 'month', label: isRtl ? 'بالشهر (آخر 30 يوماً)' : 'This Month' },
+                { key: 'year', label: isRtl ? 'بالسنة (آخر 12 شهراً)' : 'This Year' },
+                { key: 'all', label: isRtl ? 'كل الأوقات' : 'All Time' },
+              ] as const).map(opt => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => { setPeriod(opt.key); setDropdownOpen(false); }}
+                  className={`w-full text-right px-3 py-1.5 rounded-lg text-xs font-bold flex items-center justify-between cursor-pointer ${
+                    period === opt.key ? 'bg-black text-white' : 'text-black/75 hover:bg-black/5'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  {period === opt.key && <Check size={12} />}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {sorted.length === 0 ? (
@@ -3458,7 +3628,7 @@ const MostReadView = ({
               <div className={`shrink-0 flex flex-col items-center gap-0.5 text-black/30`}>
                 <Eye size={14} />
                 <span className="text-[10px] font-bold">
-                  {((novel as any).viewsCount || 0).toLocaleString(isRtl ? 'ar-EG' : 'en-US')}
+                  {(period !== 'all' ? (periodViewCounts[novel.id] ?? (novel as any).viewsCount ?? 0) : ((novel as any).viewsCount || 0)).toLocaleString(isRtl ? 'ar-EG' : 'en-US')}
                 </span>
               </div>
             </motion.div>
@@ -3650,283 +3820,35 @@ const NovelDetail = ({ novel, isAuthor, isAdmin, profile, effectiveEmail, onNove
     setGenerating(false);
   };
 
-  const getBase64FromUrl = async (url: string): Promise<string> => {
-    if (url.startsWith('data:image/')) return url;
-    try {
-      const response = await fetch(url);
-      const blob = await response.blob();
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onloadend = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
-    } catch (e) {
-      console.error("Error converting image to base64:", e);
-      return '';
-    }
-  };
-
   const exportToPDF = async () => {
     setExportingPDF(true);
-    const toastId = showToast(t('exporting_pdf', 'جاري تجهيز الرواية بتنسيق احترافي...'), 'success');
+    showToast(t('exporting_pdf', 'جاري تجهيز الرواية كاملة بصيغة PDF وتنسيق احترافي...'), 'success');
 
     try {
-      const element = document.getElementById('pdf-export-content');
-      if (!element) throw new Error('Export element not found');
+      let fullChapters = chapters;
+      try {
+        const fetched = await api.getChapters(novel.id);
+        if (Array.isArray(fetched) && fetched.length > 0) {
+          fullChapters = fetched as Chapter[];
+          setChapters(fullChapters);
+        }
+      } catch {
+        // Use loaded chapters if offline
+      }
 
-      (window as any).html2canvas = html2canvas;
-
-      const isRtl = novel.language === 'ar';
-
-      const formatNumber = (n: number) => {
-        if (!isRtl) return n.toString();
-        return n.toString().replace(/\d/g, d => "٠١٢٣٤٥٦٧٨٩"[parseInt(d)]);
-      };
-
-      const getLabel = (ar: string, en: string) => isRtl ? ar : en;
-
-      // Map CSS variables to actual font names
-      const fontMap: Record<string, string> = {
-        'var(--font-serif)': '"Playfair Display", serif',
-        'var(--font-sans)': '"Inter", sans-serif',
-        'var(--font-amiri)': '"Amiri", serif',
-        'var(--font-cairo)': '"Cairo", sans-serif',
-        'var(--font-lalezar)': '"Lalezar", cursive',
-        'var(--font-tajawal)': '"Tajawal", sans-serif',
-        'var(--font-roboto)': '"Roboto", sans-serif',
-        'var(--font-merriweather)': '"Merriweather", serif'
-      };
-
-      const resolvedFont = fontMap[novel.fontFamily || ''] || (isRtl ? '"Amiri", serif' : '"Playfair Display", serif');
-
-      // Set element to exactly A4 width in points (595pt) to avoid scaling issues
-      element.innerHTML = `
-        <style>
-          @import url('https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400;1,700&family=Playfair+Display:ital,wght@0,400;0,700;0,900;1,400&display=swap');
-
-          .book-container {
-            font-family: ${resolvedFont};
-            color: #000;
-            background: white;
-            width: 595px; /* Exactly A4 width in points */
-            box-sizing: border-box;
-            line-height: 1.8;
-            direction: ${isRtl ? 'rtl' : 'ltr'};
-            text-align: justify;
-            padding: 0;
-            margin: 0;
-          }
-
-          .cover-page {
-            height: 842px; /* A4 height in points */
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: space-between;
-            text-align: center;
-            padding: 60px 40px;
-            page-break-after: always;
-          }
-
-          .cover-image {
-            max-width: 300px;
-            max-height: 400px;
-            object-fit: contain;
-          }
-
-          .cover-title {
-            font-size: 36pt;
-            font-weight: bold;
-            margin: 20px 0;
-          }
-
-          .cover-author-box {
-            background: #1a1a1a;
-            color: white;
-            padding: 8pt 30pt;
-            border-radius: 20pt;
-            font-size: 14pt;
-            font-weight: bold;
-          }
-
-          .title-page {
-            height: 842px;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            text-align: center;
-            padding: 60px;
-            page-break-after: always;
-            position: relative;
-          }
-
-          .title-page .novel-label {
-            position: absolute;
-            top: 60px;
-            ${isRtl ? 'right' : 'left'}: 60px;
-            font-size: 16pt;
-          }
-
-          .title-page h1 { font-size: 42pt; margin-bottom: 10px; font-weight: bold; }
-          .title-page .subtitle { font-size: 14pt; margin-bottom: 60px; opacity: 0.8; }
-          .title-page .author { font-size: 18pt; font-weight: bold; margin-bottom: 100px; }
-          .title-page .publisher { font-size: 11pt; opacity: 0.6; position: absolute; bottom: 80px; }
-
-          .inner-page {
-            padding: 60px 70px;
-            min-height: 842px;
-          }
-
-          .chapter-header {
-            text-align: center;
-            margin-bottom: 60px;
-            padding-top: 60px;
-          }
-
-          .chapter-number-large {
-            font-size: 36pt;
-            font-weight: bold;
-            display: block;
-          }
-
-          .content-body {
-            font-size: 13pt;
-            line-height: 1.8;
-          }
-
-          .content-body p {
-            margin: 0;
-            text-indent: 2.5em;
-          }
-
-          .content-body p:first-of-type {
-            text-indent: 0;
-            margin-top: 20px;
-          }
-
-          .content-body p.section-break {
-            text-indent: 0;
-            text-align: center;
-            margin: 30px 0;
-            font-weight: bold;
-            font-size: 16pt;
-          }
-
-          .summary-page {
-            page-break-after: always;
-            padding: 100px 80px;
-            text-align: center;
-          }
-
-          .summary-label {
-            font-size: 14pt;
-            font-weight: bold;
-            margin-bottom: 30px;
-            display: block;
-            opacity: 0.3;
-          }
-
-          .summary-text {
-            font-size: 14pt;
-            line-height: 1.8;
-            font-style: italic;
-          }
-        </style>
-
-        <div class="book-container">
-          <div class="cover-page">
-            ${novel.coverImage ? `<img src="${await getBase64FromUrl(novel.coverImage)}" class="cover-image" />` : '<div style="height:200px"></div>'}
-            <div>
-              <h1 class="cover-title">${novel.title}</h1>
-              <p style="font-size: 14pt; opacity: 0.7;">${novel.summary?.split('.')[0] || ''}</p>
-            </div>
-            <div class="cover-author-box">${novel.authorName || getLabel('كاتب مجهول', 'Unknown Author')}</div>
-          </div>
-
-          <div class="title-page">
-            <div class="novel-label">${getLabel('رواية', 'Novel')}</div>
-            <h1>${novel.title}</h1>
-            <div class="subtitle">${novel.summary?.split('.')[0] || ''}</div>
-            <div class="author">${novel.authorName || getLabel('كاتب مجهول', 'Unknown Author')}</div>
-            <div class="publisher">${getLabel('أبـابـيـل للـنـشـر الإلكتروني', 'Ababil Electronic Publishing')}</div>
-          </div>
-
-          <div class="inner-page summary-page">
-            <span class="summary-label">${getLabel('الملخص', 'Summary')}</span>
-            <div class="summary-text">${novel.summary}</div>
-          </div>
-
-          ${chapters.map((chapter, index) => `
-            <div class="inner-page" style="page-break-before: always;">
-              <div class="chapter-header">
-                <span class="chapter-number-large">${formatNumber(index + 1)}</span>
-              </div>
-              <div class="content-body">
-                ${chapter.content.split('\n').filter(p => p.trim()).map(p => {
-                  const trimmed = p.trim();
-                  if (trimmed === '***' || trimmed === '---' || (trimmed.length < 20 && !trimmed.startsWith('-'))) {
-                     return `<p class="section-break">${trimmed}</p>`;
-                  }
-                  return `<p>${trimmed}</p>`;
-                }).join('')}
-              </div>
-            </div>
-          `).join('')}
-        </div>
-      `;
-
-      // Wait for font loading
-      await new Promise(resolve => setTimeout(resolve, 3500));
-
-      const doc = new jsPDF({
-        orientation: 'p',
-        unit: 'pt',
-        format: 'a4',
-        compress: true
+      const result = await exportNovelToPdf({
+        novel,
+        chapters: fullChapters,
       });
 
-      await new Promise<void>((resolve, reject) => {
-        doc.html(element, {
-          html2canvas: {
-            scale: 1, // 1:1 since we set element to 595px
-            useCORS: true,
-            logging: false,
-            letterRendering: true,
-            allowTaint: true,
-            backgroundColor: '#ffffff'
-          },
-          callback: function (doc) {
-            try {
-              const pageCount = doc.getNumberOfPages();
-              for (let i = 3; i <= pageCount; i++) {
-                doc.setPage(i);
-                doc.setFontSize(10);
-                doc.setTextColor(100);
-                doc.text(`${formatNumber(i - 2)}`, 297, 815, { align: 'center' });
-              }
-
-              doc.save(`${novel.title}.pdf`);
-              showToast(t('saved'), 'success');
-              setExportingPDF(false);
-              element.innerHTML = '';
-              resolve();
-            } catch (err) {
-              reject(err);
-            }
-          },
-          x: 0,
-          y: 0,
-          width: 595,
-          windowWidth: 595,
-          autoPaging: 'text'
-        });
-      });
-
+      showToast(
+        t('pdf_downloaded', `تم تحميل الرواية كاملة (${result.chapterCount} فصول، ${result.pageCount} صفحة) بصيغة PDF بنجاح ✓`),
+        'success'
+      );
     } catch (e: any) {
       console.error("PDF Export Error:", e);
-      showToast(t('error_occurred'), 'error');
+      showToast(t('error_generating_pdf', 'تعذر توليد ملف PDF: ') + (e?.message || ''), 'error');
+    } finally {
       setExportingPDF(false);
     }
   };

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router } from 'express';
 import { db, novelsDb } from '@workspace/db';
 import { novelsTable, chaptersTable, likesTable, usersTable } from '@workspace/db/schema';
@@ -63,6 +64,35 @@ router.get('/novels', async (req, res) => {
   } catch (e: any) {
     req.log.error(e);
     res.status(500).json({ error: e.message });
+  }
+});
+
+router.get('/novels/period-views', async (req, res) => {
+  try {
+    const rawPeriod = String(req.query.period || 'all').toLowerCase();
+    if (rawPeriod !== 'week' && rawPeriod !== 'month' && rawPeriod !== 'year') {
+      return res.json({ period: 'all', counts: {}, totalLogged: 0 });
+    }
+    const days = rawPeriod === 'week' ? 7 : rawPeriod === 'month' ? 30 : 365;
+    const sinceDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const result: any = await db.execute(
+      sql`SELECT novel_id, COUNT(*)::int AS cnt FROM novel_views_log WHERE viewed_at >= ${sinceDate} GROUP BY novel_id`
+    ).catch(() => ({ rows: [] }));
+
+    const counts: Record<string, number> = {};
+    let totalLogged = 0;
+    for (const row of result?.rows || []) {
+      const nId = String(row.novel_id || '');
+      const cnt = Number(row.cnt || 0);
+      if (nId && cnt > 0) {
+        counts[nId] = cnt;
+        totalLogged += cnt;
+      }
+    }
+    res.json({ period: rawPeriod, counts, totalLogged });
+  } catch (e: any) {
+    req.log.error(e);
+    res.json({ period: 'all', counts: {}, totalLogged: 0 });
   }
 });
 
@@ -180,6 +210,9 @@ router.get('/novels/:id/liked', async (req, res) => {
 router.post('/novels/:id/view', async (req, res) => {
   try {
     await novelsDb.update(novelsTable).set({ viewsCount: sql`${novelsTable.viewsCount} + 1` }).where(eq(novelsTable.id, req.params.id));
+    await db.execute(
+      sql`INSERT INTO novel_views_log (id, novel_id, viewed_at) VALUES (${crypto.randomUUID()}, ${req.params.id}, NOW())`
+    ).catch(() => {});
     res.json({ success: true });
   } catch (e: any) {
     req.log.error(e);
