@@ -3,7 +3,7 @@ import path from "path";
 import fs from "fs";
 import { createServer as createViteServer } from "vite";
 import apiApp from "./api-server/src/app";
-import { generateSitemapXml } from "./api-server/src/routes/sitemap";
+import { registerSeoRoutes } from "./api-server/src/seo";
 import { db, novelsDb } from "@workspace/db";
 import { novelsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
@@ -31,53 +31,8 @@ async function startServer() {
     res.download(filePath, "roayti-full-project.zip");
   });
 
-  // Direct Sitemap at Root /sitemap.xml with 200 OK
-  app.get("/sitemap.xml", async (req, res) => {
-    try {
-      const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-      const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
-      const fullHost = `${proto}://${host}`;
-      const xml = await generateSitemapXml(fullHost);
-      res.header("Content-Type", "application/xml; charset=utf-8");
-      res.header("Cache-Control", "public, max-age=3600, s-maxage=3600");
-      res.status(200).send(xml);
-    } catch (err) {
-      res.status(500).send("Error generating sitemap");
-    }
-  });
-
-  // Direct HTML Sitemap at /sitemap.html with 200 OK
-  app.get(["/sitemap.html", "/sitemap-view"], async (req, res) => {
-    try {
-      const { generateSitemapHtml } = await import("./api-server/src/routes/sitemap");
-      const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-      const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
-      const fullHost = `${proto}://${host}`;
-      const html = await generateSitemapHtml(fullHost);
-      res.header("Content-Type", "text/html; charset=utf-8");
-      res.status(200).send(html);
-    } catch (err) {
-      res.status(500).send("Error generating HTML sitemap");
-    }
-  });
-
-  // Robots.txt
-  app.get("/robots.txt", (req, res) => {
-    const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-    const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
-    const robotsTxt = `User-agent: *\nAllow: /\n\nSitemap: ${proto}://${host}/sitemap.xml\n`;
-    res.header("Content-Type", "text/plain; charset=utf-8");
-    res.send(robotsTxt);
-  });
-
-  // Explicit ads.txt route for Google AdSense crawler
-  app.get("/ads.txt", (req, res) => {
-    res.header("Content-Type", "text/plain; charset=utf-8");
-    res.header("Cache-Control", "public, max-age=86400");
-    res.send(
-      "google.com, pub-7108609286164560, DIRECT, f08c47fec0942fa0\ngoogle.com, pub-7086144983381280, DIRECT, f08c47fec0942fa0\n"
-    );
-  });
+  // SEO & AdSense routes (/sitemap.xml, /sitemap.html, /robots.txt, /ads.txt)
+  registerSeoRoutes(app);
 
   // API Router
   app.use(apiApp);

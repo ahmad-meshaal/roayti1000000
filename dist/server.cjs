@@ -186,771 +186,6 @@ var init_schema = __esm({
   }
 });
 
-// lib/lib/db/src/index.ts
-function initPGlite() {
-  if (!client) {
-    const candidateDirs = process.env.VERCEL ? ["/tmp/database.pglite"] : [import_path.default.join(process.cwd(), "database.pglite"), "/tmp/database.pglite"];
-    for (const dbPath of candidateDirs) {
-      try {
-        import_fs.default.mkdirSync(dbPath, { recursive: true });
-        import_fs.default.accessSync(dbPath, import_fs.default.constants.W_OK);
-        client = new import_pglite.PGlite(dbPath);
-        console.log(`PGlite initialized successfully on-disk at ${dbPath}.`);
-        break;
-      } catch (err) {
-        console.warn(`Cannot use PGlite disk path ${dbPath}, trying next fallback:`, err);
-      }
-    }
-    if (!client) {
-      console.warn("Falling back to in-memory PGlite.");
-      client = new import_pglite.PGlite();
-    }
-  }
-  return (0, import_pglite2.drizzle)(client, { schema: schema_exports });
-}
-function createPgPool(connectionString, label) {
-  const pool = new import_pg.default.Pool({
-    connectionString,
-    ssl: { rejectUnauthorized: false },
-    connectionTimeoutMillis: 1e4,
-    max: 10
-  });
-  pool.on("error", (err) => {
-    console.warn(`${label} pool background error handled:`, err?.message || err);
-  });
-  pool.on("connect", (c) => {
-    c.query('SET search_path TO public, "$user"').catch(() => {
-    });
-  });
-  return pool;
-}
-async function migrateNovelsAndChaptersFromPrimaryToSecondary(opts) {
-  if (!useSeparateNovelsPg || !activeNovelsDb || !novelsPgPool) {
-    throw new Error("Secondary Novels database (NOVELS_DATABASE_URL) is not connected.");
-  }
-  await novelsPgPool.query(NOVELS_ONLY_DDL);
-  const primary = activeDb || initPGlite();
-  const sourceNovels = await primary.select().from(novelsTable).catch(() => []);
-  const sourceChapters = await primary.select().from(chaptersTable).catch(() => []);
-  let migratedNovels = 0;
-  for (const novel of sourceNovels) {
-    const res = await activeNovelsDb.insert(novelsTable).values(novel).onConflictDoNothing({ target: novelsTable.id }).returning({ id: novelsTable.id });
-    if (res.length > 0) migratedNovels++;
-  }
-  let migratedChapters = 0;
-  const CHUNK_SIZE = 50;
-  for (let i = 0; i < sourceChapters.length; i += CHUNK_SIZE) {
-    const chunk = sourceChapters.slice(i, i + CHUNK_SIZE);
-    const res = await activeNovelsDb.insert(chaptersTable).values(chunk).onConflictDoNothing({ target: chaptersTable.id }).returning({ id: chaptersTable.id });
-    migratedChapters += res.length;
-  }
-  const secNovelsRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.novels");
-  const secChaptersRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.chapters");
-  const secondaryNovelsCount = Number(secNovelsRes.rows?.[0]?.count || 0);
-  const secondaryChaptersCount = Number(secChaptersRes.rows?.[0]?.count || 0);
-  let removedFromPrimary = false;
-  if (opts?.removeFromPrimaryAfterVerify && secondaryNovelsCount >= sourceNovels.length && secondaryChaptersCount >= sourceChapters.length) {
-    await primary.delete(chaptersTable);
-    await primary.delete(novelsTable);
-    removedFromPrimary = true;
-  }
-  return {
-    migratedNovels,
-    migratedChapters,
-    primaryNovelsCount: sourceNovels.length,
-    primaryChaptersCount: sourceChapters.length,
-    secondaryNovelsCount,
-    secondaryChaptersCount,
-    removedFromPrimary
-  };
-}
-async function ensureSecondaryNovelsDbReady(isPrimaryPg, primaryPool, pgliteClient) {
-  if (!useSeparateNovelsPg || !novelsPgPool || !activeNovelsDb) return;
-  try {
-    console.log("Testing Secondary Novels PostgreSQL connection (Prisma Postgres)...");
-    await novelsPgPool.query("SELECT 1");
-    console.log("Secondary Novels PostgreSQL connection confirmed healthy.");
-  } catch (err) {
-    console.warn("Secondary Novels PostgreSQL connection failed (" + (err?.message || err) + "). Falling back to primary DB.");
-    try {
-      novelsPgPool.end().catch(() => {
-      });
-    } catch (_) {
-    }
-    novelsPgPool = null;
-    activeNovelsDb = null;
-    useSeparateNovelsPg = false;
-    return;
-  }
-  try {
-    await novelsPgPool.query(NOVELS_ONLY_DDL);
-    const secNovelsCountRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.novels");
-    const secChaptersCountRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.chapters");
-    const secNovelsCount = Number(secNovelsCountRes.rows?.[0]?.count || 0);
-    const secChaptersCount = Number(secChaptersCountRes.rows?.[0]?.count || 0);
-    if (secNovelsCount === 0 || secChaptersCount === 0) {
-      let primaryHasNovels = false;
-      try {
-        const pq = isPrimaryPg && primaryPool ? await primaryPool.query("SELECT COUNT(*)::int AS count FROM public.novels") : pgliteClient ? await pgliteClient.query("SELECT COUNT(*)::int AS count FROM novels") : null;
-        primaryHasNovels = Number(pq?.rows?.[0]?.count || 0) > 0;
-      } catch (_) {
-      }
-      if (primaryHasNovels) {
-        const result = await migrateNovelsAndChaptersFromPrimaryToSecondary({ removeFromPrimaryAfterVerify: false });
-        console.log(
-          `[DualDB] Auto-migrated novels & chapters from Primary DB -> Prisma DB: +${result.migratedNovels} novels, +${result.migratedChapters} chapters (total in Prisma DB: ${result.secondaryNovelsCount} novels, ${result.secondaryChaptersCount} chapters).`
-        );
-      }
-    } else {
-      console.log(`Secondary Novels DB ready (${secNovelsCount} novels, ${secChaptersCount} chapters).`);
-    }
-  } catch (err) {
-    console.error("[DualDB] Error initializing secondary Novels PostgreSQL schema/migration:", err);
-  }
-}
-async function ensureDbReady() {
-  const syncRoles = async (pgMode, pool, pgliteClient) => {
-    try {
-      const demoteOthersSql = "UPDATE users SET role = 'user' WHERE email NOT ILIKE '%ahmad.meshaal.2040%' AND email NOT ILIKE '%ahnad.meshaal.2040%';";
-      const updateAdminSql = "UPDATE users SET role = 'admin' WHERE email ILIKE '%ahmad.meshaal.2040%' OR email ILIKE '%ahnad.meshaal.2040%';";
-      if (pgMode && pool) {
-        await pool.query(demoteOthersSql);
-        await pool.query(updateAdminSql);
-      } else if (pgliteClient) {
-        await pgliteClient.exec(demoteOthersSql);
-        await pgliteClient.exec(updateAdminSql);
-      }
-    } catch (_) {
-    }
-  };
-  if (initPromise) {
-    await syncRoles(usePg && !!pgPool, pgPool, client);
-    return initPromise;
-  }
-  initPromise = (async () => {
-    let isPg = usePg && !!pgPool;
-    if (isPg && pgPool) {
-      try {
-        console.log("Testing Primary PostgreSQL connection...");
-        await pgPool.query("SELECT 1");
-        console.log("Primary PostgreSQL connection confirmed healthy.");
-      } catch (connErr) {
-        console.warn("Primary PostgreSQL connection failed (" + (connErr?.message || connErr) + ").");
-        console.warn("Gracefully shutting down dead PostgreSQL pool and switching to PGlite.");
-        try {
-          pgPool.end().catch(() => {
-          });
-        } catch (_) {
-        }
-        pgPool = null;
-        isPg = false;
-        usePg = false;
-        activeDb = initPGlite();
-      }
-    }
-    let primaryPopulated = false;
-    try {
-      const q = isPg && pgPool ? await pgPool.query("SELECT COUNT(*)::int as count FROM users") : client ? await client.query("SELECT COUNT(*)::int as count FROM users") : null;
-      if (q && q.rows && q.rows[0] && q.rows[0].count > 0) {
-        console.log(`Primary database is already populated with ${q.rows[0].count} users. Skipping seed.`);
-        primaryPopulated = true;
-      }
-    } catch (_) {
-    }
-    if (!primaryPopulated) {
-      const currentDir = typeof __dirname !== "undefined" ? __dirname : import_meta.url ? import_path.default.dirname((0, import_url.fileURLToPath)(import_meta.url)) : process.cwd();
-      const getSqlFilePath = (filename) => {
-        const candidates = [
-          import_path.default.join(process.cwd(), filename),
-          import_path.default.join(process.cwd(), "dist", filename),
-          import_path.default.join(currentDir, filename),
-          import_path.default.join(currentDir, "..", filename),
-          import_path.default.join(currentDir, "..", "..", "..", "..", filename)
-        ];
-        for (const p of candidates) {
-          if (p && import_fs.default.existsSync(p)) return p;
-        }
-        return null;
-      };
-      const fullSqlPath = getSqlFilePath("roayti-FULL-DATABASE.sql");
-      if (fullSqlPath) {
-        console.log(`Creating primary database tables from ${fullSqlPath}...`);
-        const fullSql = import_fs.default.readFileSync(fullSqlPath, "utf8");
-        const cleanedSql = fullSql.split("\n").filter((line) => !line.trim().startsWith("\\")).join("\n");
-        if (isPg && pgPool) {
-          try {
-            await pgPool.query(cleanedSql);
-            console.log("Primary PostgreSQL schema created successfully.");
-          } catch (err) {
-            console.error("Error running DDL on Primary PostgreSQL:", err);
-          }
-        } else if (client) {
-          const createTableRegex = /CREATE TABLE public\.[^;]+;/gs;
-          const createTables = cleanedSql.match(createTableRegex) || [];
-          for (const ddl of createTables) {
-            try {
-              await client.exec(ddl);
-            } catch (err) {
-              console.error("Error creating table in PGlite:", err);
-            }
-          }
-          console.log("PGlite schema created successfully.");
-        }
-      }
-      const cleanSqlPath = getSqlFilePath("clean_inserts_perfect.sql");
-      if (cleanSqlPath) {
-        console.log(`Loading seed data from ${cleanSqlPath}...`);
-        const cleanSql = import_fs.default.readFileSync(cleanSqlPath, "utf8");
-        const statements = cleanSql.split("-- STATEMENT_END --");
-        let successCount = 0;
-        let errorCount = 0;
-        for (let i = 0; i < statements.length; i++) {
-          const stmt = statements[i].trim();
-          if (!stmt) continue;
-          const isNovelOrChapterInsert = stmt.startsWith("INSERT INTO public.novels") || stmt.startsWith("INSERT INTO public.chapters");
-          try {
-            if (isNovelOrChapterInsert && useSeparateNovelsPg && novelsPgPool) {
-              await novelsPgPool.query(NOVELS_ONLY_DDL);
-              await novelsPgPool.query(stmt);
-            } else if (isPg && pgPool) {
-              await pgPool.query(stmt);
-            } else if (client) {
-              await client.exec(stmt);
-            }
-            successCount++;
-          } catch (err) {
-            errorCount++;
-          }
-          if (i % 20 === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 5));
-          }
-        }
-        console.log(`Database populated successfully! Success: ${successCount}, Errors: ${errorCount}`);
-      }
-    }
-    await syncRoles(isPg, pgPool, client);
-    const VIEWS_LOG_DDL = `
-      CREATE TABLE IF NOT EXISTS public.novel_views_log (
-        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
-        novel_id text NOT NULL,
-        viewed_at timestamp without time zone DEFAULT now()
-      );
-      CREATE INDEX IF NOT EXISTS idx_novel_views_log_period ON public.novel_views_log (viewed_at DESC, novel_id);
-    `;
-    try {
-      if (isPg && pgPool) {
-        await pgPool.query(VIEWS_LOG_DDL);
-      } else if (client) {
-        await client.exec(VIEWS_LOG_DDL);
-      }
-    } catch (_) {
-    }
-    await ensureSecondaryNovelsDbReady(isPg, pgPool, client);
-  })();
-  return initPromise;
-}
-var import_pglite, import_pglite2, import_node_postgres, import_pg, import_path, import_fs, import_url, import_meta, client, pgPool, activeDb, usePg, novelsPgPool, activeNovelsDb, useSeparateNovelsPg, dbUrl, rawNovelsDbUrl, NOVELS_ONLY_DDL, db, novelsDb, initPromise;
-var init_src = __esm({
-  "lib/lib/db/src/index.ts"() {
-    import_pglite = require("@electric-sql/pglite");
-    import_pglite2 = require("drizzle-orm/pglite");
-    import_node_postgres = require("drizzle-orm/node-postgres");
-    import_pg = __toESM(require("pg"), 1);
-    init_schema();
-    import_path = __toESM(require("path"), 1);
-    import_fs = __toESM(require("fs"), 1);
-    import_url = require("url");
-    init_schema();
-    import_meta = {};
-    process.on("unhandledRejection", (reason) => {
-      console.warn("Unhandled rejection absorbed:", reason);
-    });
-    process.on("uncaughtException", (err) => {
-      console.warn("Uncaught exception absorbed:", err);
-    });
-    client = null;
-    pgPool = null;
-    activeDb = null;
-    usePg = false;
-    novelsPgPool = null;
-    activeNovelsDb = null;
-    useSeparateNovelsPg = false;
-    dbUrl = (process.env.DATABASE_URL || "").trim();
-    rawNovelsDbUrl = (process.env.NOVELS_DATABASE_URL || process.env.PRISMA_DATABASE_URL || process.env.NOVELS_PRISMA_DATABASE_URL || "").trim();
-    NOVELS_ONLY_DDL = `
-CREATE TABLE IF NOT EXISTS public.novels (
-    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
-    author_uid text NOT NULL,
-    author_name text DEFAULT ''::text,
-    author_photo text DEFAULT ''::text,
-    title text NOT NULL,
-    genre text DEFAULT 'drama'::text,
-    summary text DEFAULT ''::text,
-    cover_image text DEFAULT ''::text,
-    status text DEFAULT 'draft'::text,
-    likes_count integer DEFAULT 0,
-    views_count integer DEFAULT 0,
-    shares_count integer DEFAULT 0,
-    language text DEFAULT 'ar'::text,
-    violence_level text DEFAULT 'none'::text,
-    moral_tone text DEFAULT 'neutral'::text,
-    font_family text DEFAULT 'var(--font-serif)'::text,
-    font_size text DEFAULT '1.125rem'::text,
-    text_align text DEFAULT 'right'::text,
-    line_height text DEFAULT '1.75'::text,
-    previous_part_id text,
-    terabox_link text DEFAULT ''::text,
-    created_at timestamp without time zone DEFAULT now(),
-    updated_at timestamp without time zone DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS public.chapters (
-    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
-    novel_id text NOT NULL,
-    title text NOT NULL,
-    content text DEFAULT ''::text,
-    description text DEFAULT ''::text,
-    "order" integer DEFAULT 0,
-    created_at timestamp without time zone DEFAULT now(),
-    updated_at timestamp without time zone DEFAULT now()
-);
-
-CREATE INDEX IF NOT EXISTS idx_novels_author_uid ON public.novels (author_uid);
-CREATE INDEX IF NOT EXISTS idx_novels_status_updated ON public.novels (status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_chapters_novel_id_order ON public.chapters (novel_id, "order");
-`;
-    if (dbUrl) {
-      try {
-        pgPool = createPgPool(dbUrl, "Primary DB");
-        activeDb = (0, import_node_postgres.drizzle)(pgPool, { schema: schema_exports });
-        usePg = true;
-        console.log("Configured Primary PostgreSQL connection pool (users/social/app data).");
-      } catch (err) {
-        console.error("Failed to create Primary PostgreSQL pool, falling back to PGlite:", err);
-        activeDb = initPGlite();
-        usePg = false;
-      }
-    } else {
-      activeDb = initPGlite();
-      usePg = false;
-    }
-    if (rawNovelsDbUrl) {
-      if (rawNovelsDbUrl.startsWith("prisma+postgres://")) {
-        console.warn(
-          "[DualDB] NOVELS_DATABASE_URL uses prisma+postgres:// Accelerate URL. Please provide the Direct TCP postgres:// connection string from Prisma Console so pg/Drizzle can connect directly."
-        );
-      } else {
-        try {
-          novelsPgPool = createPgPool(rawNovelsDbUrl, "Novels Prisma DB");
-          activeNovelsDb = (0, import_node_postgres.drizzle)(novelsPgPool, {
-            schema: {
-              novelsTable,
-              chaptersTable
-            }
-          });
-          useSeparateNovelsPg = true;
-          console.log("Configured Secondary Novels/Chapters PostgreSQL pool (Prisma Postgres).");
-        } catch (err) {
-          console.error("Failed to create Secondary Novels PostgreSQL pool, falling back to primary DB:", err);
-          activeNovelsDb = null;
-          useSeparateNovelsPg = false;
-        }
-      }
-    }
-    db = new Proxy({}, {
-      get(_target, prop) {
-        const current = activeDb || initPGlite();
-        const val = current[prop];
-        return typeof val === "function" ? val.bind(current) : val;
-      }
-    });
-    novelsDb = new Proxy({}, {
-      get(_target, prop) {
-        const current = useSeparateNovelsPg && activeNovelsDb ? activeNovelsDb : activeDb || initPGlite();
-        const val = current[prop];
-        return typeof val === "function" ? val.bind(current) : val;
-      }
-    });
-    initPromise = null;
-    ensureDbReady().catch(console.error);
-  }
-});
-
-// api-server/src/routes/sitemap.ts
-var sitemap_exports = {};
-__export(sitemap_exports, {
-  default: () => sitemap_default,
-  generateSitemapHtml: () => generateSitemapHtml,
-  generateSitemapXml: () => generateSitemapXml
-});
-function escapeXml(unsafe) {
-  if (!unsafe) return "";
-  return unsafe.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "").replace(/\r?\n|\r/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;").trim();
-}
-async function generateSitemapXml(hostUrl) {
-  let baseUrl = "https://roayti.com";
-  if (hostUrl && !hostUrl.includes("localhost") && !hostUrl.includes("127.0.0.1")) {
-    baseUrl = hostUrl.replace(/\/$/, "");
-    if (!baseUrl.startsWith("http")) {
-      baseUrl = `https://${baseUrl}`;
-    }
-  }
-  const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
-  let xml = `<?xml version="1.0" encoding="UTF-8"?>
-`;
-  xml += `<!-- ================================================================== -->
-`;
-  xml += `<!-- Site Name: ${escapeXml(SITE_NAME_AR)} | ${escapeXml(SITE_NAME_EN)} -->
-`;
-  xml += `<!-- Description (AR): ${escapeXml(SITE_DESCRIPTION_AR)} -->
-`;
-  xml += `<!-- Description (EN): ${escapeXml(SITE_DESCRIPTION_EN)} -->
-`;
-  xml += `<!-- Generated At: ${today} -->
-`;
-  xml += `<!-- ================================================================== -->
-`;
-  xml += `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-`;
-  xml += `        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"
-`;
-  xml += `        xmlns:xhtml="http://www.w3.org/1999/xhtml">
-
-`;
-  xml += `  <!-- \u2500\u2500 1. \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0648\u0627\u0644\u0623\u0642\u0633\u0627\u0645 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 (Core Pages) \u2500\u2500 -->
-`;
-  for (const page of STATIC_SECTIONS) {
-    xml += `  <url>
-`;
-    xml += `    <loc>${baseUrl}${page.path}</loc>
-`;
-    xml += `    <lastmod>${today}</lastmod>
-`;
-    xml += `    <changefreq>${page.changefreq}</changefreq>
-`;
-    xml += `    <priority>${page.priority}</priority>
-`;
-    xml += `    <image:image>
-`;
-    xml += `      <image:loc>${SITE_LOGO}</image:loc>
-`;
-    xml += `      <image:title>${escapeXml(page.title)}</image:title>
-`;
-    xml += `      <image:caption>${escapeXml(page.description)}</image:caption>
-`;
-    xml += `    </image:image>
-`;
-    xml += `  </url>
-`;
-  }
-  xml += `
-  <!-- \u2500\u2500 2. \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 \u0641\u0642\u0637 (Published Novels Only) \u2500\u2500 -->
-`;
-  const publishedNovelIds = /* @__PURE__ */ new Set();
-  try {
-    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
-    for (const novel of novels) {
-      if (!novel.id) continue;
-      publishedNovelIds.add(novel.id);
-      const lastmod = novel.updatedAt ? new Date(novel.updatedAt).toISOString().split("T")[0] : today;
-      const titleEsc = escapeXml(novel.title || "\u0631\u0648\u0627\u064A\u0629");
-      const rawSummary = novel.summary ? novel.summary.slice(0, 250) : `\u0631\u0648\u0627\u064A\u0629 ${novel.title} \u0639\u0644\u0649 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A`;
-      const summaryEsc = escapeXml(rawSummary);
-      const coverImg = novel.coverImage && novel.coverImage.startsWith("http") ? escapeXml(novel.coverImage) : SITE_LOGO;
-      xml += `  <url>
-`;
-      xml += `    <loc>${baseUrl}/?novelId=${novel.id}</loc>
-`;
-      xml += `    <lastmod>${lastmod}</lastmod>
-`;
-      xml += `    <changefreq>daily</changefreq>
-`;
-      xml += `    <priority>0.95</priority>
-`;
-      xml += `    <image:image>
-`;
-      xml += `      <image:loc>${coverImg}</image:loc>
-`;
-      xml += `      <image:title>${titleEsc}</image:title>
-`;
-      xml += `      <image:caption>${summaryEsc}</image:caption>
-`;
-      xml += `    </image:image>
-`;
-      xml += `  </url>
-`;
-      xml += `  <url>
-`;
-      xml += `    <loc>${baseUrl}/novel/${novel.id}</loc>
-`;
-      xml += `    <lastmod>${lastmod}</lastmod>
-`;
-      xml += `    <changefreq>daily</changefreq>
-`;
-      xml += `    <priority>0.90</priority>
-`;
-      xml += `    <image:image>
-`;
-      xml += `      <image:loc>${coverImg}</image:loc>
-`;
-      xml += `      <image:title>${titleEsc}</image:title>
-`;
-      xml += `      <image:caption>${summaryEsc}</image:caption>
-`;
-      xml += `    </image:image>
-`;
-      xml += `  </url>
-`;
-    }
-  } catch (err) {
-    console.error("Error fetching novels for sitemap:", err);
-  }
-  xml += `
-  <!-- \u2500\u2500 3. \u0641\u0635\u0648\u0644 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 (Chapters of Published Novels) \u2500\u2500 -->
-`;
-  try {
-    const chapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
-    const filteredChapters = chapters.filter((ch) => publishedNovelIds.has(ch.novelId));
-    for (const ch of filteredChapters) {
-      if (!ch.id || !ch.novelId) continue;
-      const lastmod = ch.updatedAt ? new Date(ch.updatedAt).toISOString().split("T")[0] : today;
-      const chapTitle = escapeXml(ch.title || "\u0641\u0635\u0644");
-      xml += `  <url>
-`;
-      xml += `    <loc>${baseUrl}/?novelId=${ch.novelId}&amp;chapterId=${ch.id}</loc>
-`;
-      xml += `    <lastmod>${lastmod}</lastmod>
-`;
-      xml += `    <changefreq>weekly</changefreq>
-`;
-      xml += `    <priority>0.80</priority>
-`;
-      xml += `    <image:image>
-`;
-      xml += `      <image:loc>${SITE_LOGO}</image:loc>
-`;
-      xml += `      <image:title>${chapTitle}</image:title>
-`;
-      xml += `    </image:image>
-`;
-      xml += `  </url>
-`;
-    }
-  } catch (err) {
-    console.error("Error fetching chapters for sitemap:", err);
-  }
-  xml += `
-  <!-- \u2500\u2500 4. \u0627\u0644\u0643\u062A\u0627\u0628 \u0648\u0627\u0644\u0645\u0624\u0644\u0641\u0648\u0646 (Authors) \u2500\u2500 -->
-`;
-  try {
-    const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
-    for (const user of users) {
-      if (!user.uid) continue;
-      const lastmod = user.updatedAt ? new Date(user.updatedAt).toISOString().split("T")[0] : today;
-      const userParam = user.username ? `username=${encodeURIComponent(user.username)}` : `profileUid=${user.uid}`;
-      const authorName = escapeXml(user.displayName || user.username || "\u0643\u0627\u062A\u0628");
-      const userPhoto = user.photoURL && user.photoURL.startsWith("http") ? escapeXml(user.photoURL) : SITE_LOGO;
-      xml += `  <url>
-`;
-      xml += `    <loc>${baseUrl}/?${userParam}</loc>
-`;
-      xml += `    <lastmod>${lastmod}</lastmod>
-`;
-      xml += `    <changefreq>weekly</changefreq>
-`;
-      xml += `    <priority>0.70</priority>
-`;
-      xml += `    <image:image>
-`;
-      xml += `      <image:loc>${userPhoto}</image:loc>
-`;
-      xml += `      <image:title>\u0645\u0644\u0641 \u0627\u0644\u0643\u0627\u062A\u0628 ${authorName}</image:title>
-`;
-      xml += `    </image:image>
-`;
-      xml += `  </url>
-`;
-    }
-  } catch (err) {
-    console.error("Error fetching users for sitemap:", err);
-  }
-  xml += `</urlset>`;
-  return xml;
-}
-async function generateSitemapHtml(hostUrl) {
-  let baseUrl = "https://roayti.com";
-  if (hostUrl && !hostUrl.includes("localhost") && !hostUrl.includes("127.0.0.1")) {
-    baseUrl = hostUrl.replace(/\/$/, "");
-    if (!baseUrl.startsWith("http")) baseUrl = `https://${baseUrl}`;
-  }
-  const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
-  const publishedNovelIds = new Set(novels.map((n) => n.id));
-  const allChapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
-  const chapters = allChapters.filter((ch) => publishedNovelIds.has(ch.novelId));
-  const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
-  return `<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>\u062E\u0631\u064A\u0637\u0629 \u0627\u0644\u0645\u0648\u0642\u0639 \u0648\u0627\u0644\u0641\u0647\u0631\u0633 \u0627\u0644\u0634\u0627\u0645\u0644 | ${SITE_NAME}</title>
-  <meta name="description" content="${SITE_DESCRIPTION}">
-  <link rel="canonical" href="${baseUrl}/sitemap.html">
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; padding: 2rem 1rem; line-height: 1.8; }
-    .container { max-width: 1100px; margin: 0 auto; }
-    header { border-bottom: 1px solid #334155; padding-bottom: 1.5rem; margin-bottom: 2rem; }
-    h1 { font-size: 1.8rem; color: #38bdf8; margin-bottom: 0.5rem; }
-    h2 { font-size: 1.4rem; color: #f59e0b; margin-top: 2rem; border-bottom: 1px solid #1e293b; padding-bottom: 0.5rem; }
-    p.lead { color: #94a3b8; font-size: 1rem; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 1rem; margin-top: 1rem; }
-    .card { background: #1e293b; padding: 1.2rem; border-radius: 12px; border: 1px solid #334155; transition: transform 0.2s; }
-    .card:hover { transform: translateY(-3px); border-color: #38bdf8; }
-    .card a { color: #38bdf8; text-decoration: none; font-weight: bold; font-size: 1.05rem; display: block; margin-bottom: 0.4rem; }
-    .card a:hover { text-decoration: underline; }
-    .card p { color: #cbd5e1; font-size: 0.85rem; margin: 0; }
-    .list { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
-    .list li a { display: inline-block; background: #1e293b; color: #cbd5e1; padding: 0.4rem 0.8rem; border-radius: 6px; text-decoration: none; font-size: 0.85rem; border: 1px solid #334155; }
-    .list li a:hover { background: #38bdf8; color: #0f172a; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <header>
-      <h1>\u{1F5FA}\uFE0F \u062E\u0631\u064A\u0637\u0629 \u0627\u0644\u0645\u0648\u0642\u0639 \u0648\u0627\u0644\u0641\u0647\u0631\u0633 \u0627\u0644\u0643\u0627\u0645\u0644 - \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A</h1>
-      <p class="lead">${SITE_DESCRIPTION}</p>
-      <p style="color: #64748b; font-size: 0.85rem;">\u0631\u0627\u0628\u0637 \u062E\u0631\u064A\u0637\u0629 XML \u0644\u0645\u062D\u0631\u0643\u0627\u062A \u0627\u0644\u0628\u062D\u062B: <a href="${baseUrl}/sitemap.xml" style="color: #38bdf8;">sitemap.xml</a></p>
-    </header>
-
-    <h2>\u{1F4CC} \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0648\u0627\u0644\u0623\u0642\u0633\u0627\u0645 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629</h2>
-    <div class="grid">
-      ${STATIC_SECTIONS.map((s) => `
-        <div class="card">
-          <a href="${baseUrl}${s.path}">${s.title}</a>
-          <p>${s.description}</p>
-        </div>
-      `).join("")}
-    </div>
-
-    <h2>\u{1F4DA} \u0641\u0647\u0631\u0633 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 (${novels.length} \u0631\u0648\u0627\u064A\u0629)</h2>
-    <div class="grid">
-      ${novels.map((n) => `
-        <div class="card">
-          <a href="${baseUrl}/?novelId=${n.id}">\u{1F4D6} ${n.title}</a>
-          <p>${n.summary ? n.summary.slice(0, 140) + "..." : "\u0627\u0642\u0631\u0623 \u0647\u0630\u0647 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 \u0643\u0627\u0645\u0644\u0629 \u0639\u0644\u0649 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A"}</p>
-        </div>
-      `).join("")}
-    </div>
-
-    <h2>\u270D\uFE0F \u0627\u0644\u0643\u062A\u0627\u0628 \u0648\u0627\u0644\u0645\u0624\u0644\u0641\u0648\u0646 (${users.length} \u0645\u0624\u0644\u0641)</h2>
-    <ul class="list">
-      ${users.map((u) => `
-        <li>
-          <a href="${baseUrl}/?${u.username ? `username=${encodeURIComponent(u.username)}` : `profileUid=${u.uid}`}">
-            \u{1F464} ${u.displayName || u.username || "\u0643\u0627\u062A\u0628"}
-          </a>
-        </li>
-      `).join("")}
-    </ul>
-
-    <h2>\u{1F4D1} \u0641\u0635\u0648\u0644 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 (${chapters.length} \u0641\u0635\u0644)</h2>
-    <ul class="list">
-      ${chapters.slice(0, 100).map((c) => `
-        <li>
-          <a href="${baseUrl}/?novelId=${c.novelId}&amp;chapterId=${c.id}">
-            \u{1F4C4} ${c.title}
-          </a>
-        </li>
-      `).join("")}
-    </ul>
-  </div>
-</body>
-</html>`;
-}
-var import_express13, import_drizzle_orm10, router13, SITE_NAME_AR, SITE_NAME_EN, SITE_NAME, SITE_DESCRIPTION_AR, SITE_DESCRIPTION_EN, SITE_DESCRIPTION, SITE_LOGO, STATIC_SECTIONS, sitemap_default;
-var init_sitemap = __esm({
-  "api-server/src/routes/sitemap.ts"() {
-    import_express13 = require("express");
-    init_src();
-    init_schema();
-    import_drizzle_orm10 = require("drizzle-orm");
-    router13 = (0, import_express13.Router)();
-    SITE_NAME_AR = "\u0631\u0648\u0627\u064A\u062A\u064A - \u0645\u0646\u0635\u0629 \u0643\u062A\u0627\u0628\u0629 \u0648\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A";
-    SITE_NAME_EN = "Roayti - AI-Powered Novel & Story Writing and Reading Platform";
-    SITE_NAME = `${SITE_NAME_AR} | ${SITE_NAME_EN}`;
-    SITE_DESCRIPTION_AR = "\u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A Roayti \u0647\u064A \u0627\u0644\u0645\u0646\u0635\u0629 \u0627\u0644\u0631\u0627\u0626\u062F\u0629 \u0627\u0644\u0645\u062A\u062E\u0635\u0635\u0629 \u0641\u064A \u0642\u0631\u0627\u0621\u0629 \u0648\u0643\u062A\u0627\u0628\u0629 \u0648\u062A\u0623\u0644\u064A\u0641 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u062A\u0641\u0627\u0639\u0644\u064A\u0629 \u0648\u0646\u0634\u0631\u0647\u0627 \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0623\u062D\u062F\u062B \u062A\u0642\u0646\u064A\u0627\u062A \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A AI.";
-    SITE_DESCRIPTION_EN = "Roayti is the leading Arabic and international platform for reading, writing, authoring, and publishing interactive novels and stories using cutting-edge Artificial Intelligence (AI).";
-    SITE_DESCRIPTION = `${SITE_DESCRIPTION_AR} | ${SITE_DESCRIPTION_EN}`;
-    SITE_LOGO = "https://roayti.com/pwa-512x512.png";
-    STATIC_SECTIONS = [
-      { path: "/", title: "\u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 - Home", description: "\u0627\u0644\u0635\u0641\u062D\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 \u0644\u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A \u0644\u0643\u062A\u0627\u0628\u0629 \u0648\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A | Home page of Roayti AI Novel Platform", priority: "1.0", changefreq: "daily" },
-      { path: "/?view=explore", title: "\u0627\u0633\u062A\u0643\u0634\u0627\u0641 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A - Explore Novels", description: "\u062A\u0635\u0641\u062D \u0648\u0627\u0633\u062A\u0643\u0634\u0641 \u0623\u062D\u062F\u062B \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 \u0628\u0645\u062E\u062A\u0644\u0641 \u0627\u0644\u062A\u0635\u0646\u064A\u0641\u0627\u062A | Explore latest published novels and stories", priority: "0.95", changefreq: "hourly" },
-      { path: "/?view=most-read", title: "\u0627\u0644\u0623\u0643\u062B\u0631 \u0642\u0631\u0627\u0621\u0629 - Most Read", description: "\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u0623\u0643\u062B\u0631 \u0634\u0639\u0628\u064A\u0629 \u0648\u062A\u0641\u0627\u0639\u0644\u0627\u064B \u0648\u0642\u0631\u0627\u0621\u0629 | Most popular and trending novels", priority: "0.9", changefreq: "daily" },
-      { path: "/?view=library", title: "\u0627\u0644\u0645\u0643\u062A\u0628\u0629 - Library", description: "\u0645\u0643\u062A\u0628\u0629 \u0627\u0644\u0642\u0627\u0631\u0626 \u0644\u062D\u0641\u0638 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0627\u0644\u0645\u0641\u0636\u0644\u0629 \u0648\u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 | Personal reading library and bookmarks", priority: "0.85", changefreq: "daily" },
-      { path: "/?view=ai-writer", title: "\u0627\u0644\u0643\u0627\u062A\u0628 \u0627\u0644\u0630\u0643\u064A - AI Writer", description: "\u0623\u062F\u0627\u0629 \u0643\u062A\u0627\u0628\u0629 \u0648\u062A\u0648\u0644\u064A\u062F \u0641\u0635\u0648\u0644 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0648\u0627\u0644\u0634\u062E\u0635\u064A\u0627\u062A \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A | AI-powered creative novel writing tool", priority: "0.9", changefreq: "weekly" },
-      { path: "/?view=ai-books", title: "\u0643\u062A\u0628 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A - AI Books", description: "\u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0643\u062A\u0628 \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u0645\u0648\u0644\u062F\u0629 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0645\u0639 \u062A\u062D\u0644\u064A\u0644\u0627\u062A \u0630\u0643\u064A\u0629 | Curated AI books and story collections", priority: "0.85", changefreq: "weekly" },
-      { path: "/?view=dashboard", title: "\u0644\u0648\u062D\u0629 \u0627\u0644\u062A\u062D\u0643\u0645 - Dashboard", description: "\u0625\u062F\u0627\u0631\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0641\u0635\u0648\u0644 \u0648\u0627\u0644\u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A \u0648\u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u0642\u0631\u0627\u0621 | Author management dashboard", priority: "0.8", changefreq: "weekly" },
-      { path: "/?view=sitemap", title: "\u062E\u0631\u064A\u0637\u0629 \u0627\u0644\u0645\u0648\u0642\u0639 - Sitemap", description: "\u0641\u0647\u0631\u0633 \u0634\u0627\u0645\u0644 \u0644\u0643\u0627\u0641\u0629 \u0635\u0641\u062D\u0627\u062A \u0648\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0641\u0635\u0648\u0644 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A | Complete directory and sitemap index", priority: "0.8", changefreq: "daily" },
-      { path: "/#about", title: "\u0639\u0646 \u0627\u0644\u0645\u0646\u0635\u0629 - About Us", description: "\u062A\u0639\u0631\u0641 \u0639\u0644\u0649 \u0631\u0624\u064A\u0629 \u0648\u0631\u0633\u0627\u0644\u0629 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A \u0644\u062A\u0637\u0648\u064A\u0631 \u0627\u0644\u0623\u062F\u0628 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A | About Roayti platform and vision", priority: "0.6", changefreq: "monthly" },
-      { path: "/#privacy", title: "\u0633\u064A\u0627\u0633\u0629 \u0627\u0644\u062E\u0635\u0648\u0635\u064A\u0629 - Privacy Policy", description: "\u0633\u064A\u0627\u0633\u0629 \u062D\u0645\u0627\u064A\u0629 \u0628\u064A\u0627\u0646\u0627\u062A \u0648\u062E\u0635\u0648\u0635\u064A\u0629 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645\u064A\u0646 | User privacy policy and data protection", priority: "0.5", changefreq: "monthly" },
-      { path: "/#terms", title: "\u0634\u0631\u0648\u0637 \u0627\u0644\u0627\u0633\u062A\u062E\u062F\u0627\u0645 - Terms of Service", description: "\u0627\u0644\u0634\u0631\u0648\u0637 \u0648\u0627\u0644\u0623\u062D\u0643\u0627\u0645 \u0627\u0644\u062E\u0627\u0635\u0629 \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0648\u0646\u0634\u0631 \u0627\u0644\u0645\u062D\u062A\u0648\u0649 | Terms and conditions of service", priority: "0.5", changefreq: "monthly" },
-      { path: "/#contact", title: "\u0627\u062A\u0635\u0644 \u0628\u0646\u0627 - Contact Us", description: "\u062A\u0648\u0627\u0635\u0644 \u0645\u0639 \u0641\u0631\u064A\u0642 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A \u0644\u0644\u0627\u0633\u062A\u0641\u0633\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u062F\u0639\u0645 | Contact Roayti support and team", priority: "0.6", changefreq: "monthly" }
-    ];
-    router13.get("/sitemap.xml", async (req, res) => {
-      try {
-        const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-        const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
-        const fullHost = `${proto}://${host}`;
-        const xml = await generateSitemapXml(fullHost);
-        res.header("Content-Type", "application/xml; charset=utf-8");
-        res.header("Cache-Control", "public, max-age=3600, s-maxage=3600");
-        res.status(200).send(xml);
-      } catch (e) {
-        req.log.error(e);
-        res.status(500).send("Error generating sitemap");
-      }
-    });
-    router13.get(["/sitemap.html", "/sitemap-view"], async (req, res) => {
-      try {
-        const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-        const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
-        const html = await generateSitemapHtml(`${proto}://${host}`);
-        res.header("Content-Type", "text/html; charset=utf-8");
-        res.status(200).send(html);
-      } catch (e) {
-        req.log.error(e);
-        res.status(500).send("Error generating HTML sitemap");
-      }
-    });
-    router13.get("/sitemap-data", async (req, res) => {
-      try {
-        const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-        const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
-        const publishedNovelIds = new Set(novels.map((n) => n.id));
-        const allChapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
-        const chapters = allChapters.filter((ch) => publishedNovelIds.has(ch.novelId));
-        const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
-        res.json({
-          siteName: SITE_NAME,
-          siteDescription: SITE_DESCRIPTION,
-          host: `https://${host}`,
-          totalNovels: novels.length,
-          totalChapters: chapters.length,
-          totalAuthors: users.length,
-          staticPages: STATIC_SECTIONS,
-          novels,
-          chapters,
-          users
-        });
-      } catch (e) {
-        req.log.error(e);
-        res.status(500).json({ error: e.message });
-      }
-    });
-    sitemap_default = router13;
-  }
-});
-
 // server.ts
 var import_express19 = __toESM(require("express"), 1);
 var import_path3 = __toESM(require("path"), 1);
@@ -1969,7 +1204,393 @@ var upload_default = router4;
 var import_crypto2 = __toESM(require("crypto"), 1);
 var import_fs2 = __toESM(require("fs"), 1);
 var import_path2 = __toESM(require("path"), 1);
-init_src();
+
+// lib/lib/db/src/index.ts
+var import_pglite = require("@electric-sql/pglite");
+var import_pglite2 = require("drizzle-orm/pglite");
+var import_node_postgres = require("drizzle-orm/node-postgres");
+var import_pg = __toESM(require("pg"), 1);
+init_schema();
+var import_path = __toESM(require("path"), 1);
+var import_fs = __toESM(require("fs"), 1);
+var import_url = require("url");
+init_schema();
+var import_meta = {};
+process.on("unhandledRejection", (reason) => {
+  console.warn("Unhandled rejection absorbed:", reason);
+});
+process.on("uncaughtException", (err) => {
+  console.warn("Uncaught exception absorbed:", err);
+});
+var client = null;
+var pgPool = null;
+var activeDb = null;
+var usePg = false;
+var novelsPgPool = null;
+var activeNovelsDb = null;
+var useSeparateNovelsPg = false;
+var dbUrl = (process.env.DATABASE_URL || "").trim();
+var rawNovelsDbUrl = (process.env.NOVELS_DATABASE_URL || process.env.PRISMA_DATABASE_URL || process.env.NOVELS_PRISMA_DATABASE_URL || "").trim();
+var NOVELS_ONLY_DDL = `
+CREATE TABLE IF NOT EXISTS public.novels (
+    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+    author_uid text NOT NULL,
+    author_name text DEFAULT ''::text,
+    author_photo text DEFAULT ''::text,
+    title text NOT NULL,
+    genre text DEFAULT 'drama'::text,
+    summary text DEFAULT ''::text,
+    cover_image text DEFAULT ''::text,
+    status text DEFAULT 'draft'::text,
+    likes_count integer DEFAULT 0,
+    views_count integer DEFAULT 0,
+    shares_count integer DEFAULT 0,
+    language text DEFAULT 'ar'::text,
+    violence_level text DEFAULT 'none'::text,
+    moral_tone text DEFAULT 'neutral'::text,
+    font_family text DEFAULT 'var(--font-serif)'::text,
+    font_size text DEFAULT '1.125rem'::text,
+    text_align text DEFAULT 'right'::text,
+    line_height text DEFAULT '1.75'::text,
+    previous_part_id text,
+    terabox_link text DEFAULT ''::text,
+    created_at timestamp without time zone DEFAULT now(),
+    updated_at timestamp without time zone DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.chapters (
+    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+    novel_id text NOT NULL,
+    title text NOT NULL,
+    content text DEFAULT ''::text,
+    description text DEFAULT ''::text,
+    "order" integer DEFAULT 0,
+    created_at timestamp without time zone DEFAULT now(),
+    updated_at timestamp without time zone DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_novels_author_uid ON public.novels (author_uid);
+CREATE INDEX IF NOT EXISTS idx_novels_status_updated ON public.novels (status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chapters_novel_id_order ON public.chapters (novel_id, "order");
+`;
+function initPGlite() {
+  if (!client) {
+    const candidateDirs = process.env.VERCEL ? ["/tmp/database.pglite"] : [import_path.default.join(process.cwd(), "database.pglite"), "/tmp/database.pglite"];
+    for (const dbPath of candidateDirs) {
+      try {
+        import_fs.default.mkdirSync(dbPath, { recursive: true });
+        import_fs.default.accessSync(dbPath, import_fs.default.constants.W_OK);
+        client = new import_pglite.PGlite(dbPath);
+        console.log(`PGlite initialized successfully on-disk at ${dbPath}.`);
+        break;
+      } catch (err) {
+        console.warn(`Cannot use PGlite disk path ${dbPath}, trying next fallback:`, err);
+      }
+    }
+    if (!client) {
+      console.warn("Falling back to in-memory PGlite.");
+      client = new import_pglite.PGlite();
+    }
+  }
+  return (0, import_pglite2.drizzle)(client, { schema: schema_exports });
+}
+function createPgPool(connectionString, label) {
+  const pool = new import_pg.default.Pool({
+    connectionString,
+    ssl: { rejectUnauthorized: false },
+    connectionTimeoutMillis: 1e4,
+    max: 10
+  });
+  pool.on("error", (err) => {
+    console.warn(`${label} pool background error handled:`, err?.message || err);
+  });
+  pool.on("connect", (c) => {
+    c.query('SET search_path TO public, "$user"').catch(() => {
+    });
+  });
+  return pool;
+}
+if (dbUrl) {
+  try {
+    pgPool = createPgPool(dbUrl, "Primary DB");
+    activeDb = (0, import_node_postgres.drizzle)(pgPool, { schema: schema_exports });
+    usePg = true;
+    console.log("Configured Primary PostgreSQL connection pool (users/social/app data).");
+  } catch (err) {
+    console.error("Failed to create Primary PostgreSQL pool, falling back to PGlite:", err);
+    activeDb = initPGlite();
+    usePg = false;
+  }
+} else {
+  activeDb = initPGlite();
+  usePg = false;
+}
+if (rawNovelsDbUrl) {
+  if (rawNovelsDbUrl.startsWith("prisma+postgres://")) {
+    console.warn(
+      "[DualDB] NOVELS_DATABASE_URL uses prisma+postgres:// Accelerate URL. Please provide the Direct TCP postgres:// connection string from Prisma Console so pg/Drizzle can connect directly."
+    );
+  } else {
+    try {
+      novelsPgPool = createPgPool(rawNovelsDbUrl, "Novels Prisma DB");
+      activeNovelsDb = (0, import_node_postgres.drizzle)(novelsPgPool, {
+        schema: {
+          novelsTable,
+          chaptersTable
+        }
+      });
+      useSeparateNovelsPg = true;
+      console.log("Configured Secondary Novels/Chapters PostgreSQL pool (Prisma Postgres).");
+    } catch (err) {
+      console.error("Failed to create Secondary Novels PostgreSQL pool, falling back to primary DB:", err);
+      activeNovelsDb = null;
+      useSeparateNovelsPg = false;
+    }
+  }
+}
+var db = new Proxy({}, {
+  get(_target, prop) {
+    const current = activeDb || initPGlite();
+    const val = current[prop];
+    return typeof val === "function" ? val.bind(current) : val;
+  }
+});
+var novelsDb = new Proxy({}, {
+  get(_target, prop) {
+    const current = useSeparateNovelsPg && activeNovelsDb ? activeNovelsDb : activeDb || initPGlite();
+    const val = current[prop];
+    return typeof val === "function" ? val.bind(current) : val;
+  }
+});
+async function migrateNovelsAndChaptersFromPrimaryToSecondary(opts) {
+  if (!useSeparateNovelsPg || !activeNovelsDb || !novelsPgPool) {
+    throw new Error("Secondary Novels database (NOVELS_DATABASE_URL) is not connected.");
+  }
+  await novelsPgPool.query(NOVELS_ONLY_DDL);
+  const primary = activeDb || initPGlite();
+  const sourceNovels = await primary.select().from(novelsTable).catch(() => []);
+  const sourceChapters = await primary.select().from(chaptersTable).catch(() => []);
+  let migratedNovels = 0;
+  for (const novel of sourceNovels) {
+    const res = await activeNovelsDb.insert(novelsTable).values(novel).onConflictDoNothing({ target: novelsTable.id }).returning({ id: novelsTable.id });
+    if (res.length > 0) migratedNovels++;
+  }
+  let migratedChapters = 0;
+  const CHUNK_SIZE = 50;
+  for (let i = 0; i < sourceChapters.length; i += CHUNK_SIZE) {
+    const chunk = sourceChapters.slice(i, i + CHUNK_SIZE);
+    const res = await activeNovelsDb.insert(chaptersTable).values(chunk).onConflictDoNothing({ target: chaptersTable.id }).returning({ id: chaptersTable.id });
+    migratedChapters += res.length;
+  }
+  const secNovelsRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.novels");
+  const secChaptersRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.chapters");
+  const secondaryNovelsCount = Number(secNovelsRes.rows?.[0]?.count || 0);
+  const secondaryChaptersCount = Number(secChaptersRes.rows?.[0]?.count || 0);
+  let removedFromPrimary = false;
+  if (opts?.removeFromPrimaryAfterVerify && secondaryNovelsCount >= sourceNovels.length && secondaryChaptersCount >= sourceChapters.length) {
+    await primary.delete(chaptersTable);
+    await primary.delete(novelsTable);
+    removedFromPrimary = true;
+  }
+  return {
+    migratedNovels,
+    migratedChapters,
+    primaryNovelsCount: sourceNovels.length,
+    primaryChaptersCount: sourceChapters.length,
+    secondaryNovelsCount,
+    secondaryChaptersCount,
+    removedFromPrimary
+  };
+}
+var initPromise = null;
+async function ensureSecondaryNovelsDbReady(isPrimaryPg, primaryPool, pgliteClient) {
+  if (!useSeparateNovelsPg || !novelsPgPool || !activeNovelsDb) return;
+  try {
+    console.log("Testing Secondary Novels PostgreSQL connection (Prisma Postgres)...");
+    await novelsPgPool.query("SELECT 1");
+    console.log("Secondary Novels PostgreSQL connection confirmed healthy.");
+  } catch (err) {
+    console.warn("Secondary Novels PostgreSQL connection failed (" + (err?.message || err) + "). Falling back to primary DB.");
+    try {
+      novelsPgPool.end().catch(() => {
+      });
+    } catch (_) {
+    }
+    novelsPgPool = null;
+    activeNovelsDb = null;
+    useSeparateNovelsPg = false;
+    return;
+  }
+  try {
+    await novelsPgPool.query(NOVELS_ONLY_DDL);
+    const secNovelsCountRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.novels");
+    const secChaptersCountRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.chapters");
+    const secNovelsCount = Number(secNovelsCountRes.rows?.[0]?.count || 0);
+    const secChaptersCount = Number(secChaptersCountRes.rows?.[0]?.count || 0);
+    if (secNovelsCount === 0 || secChaptersCount === 0) {
+      let primaryHasNovels = false;
+      try {
+        const pq = isPrimaryPg && primaryPool ? await primaryPool.query("SELECT COUNT(*)::int AS count FROM public.novels") : pgliteClient ? await pgliteClient.query("SELECT COUNT(*)::int AS count FROM novels") : null;
+        primaryHasNovels = Number(pq?.rows?.[0]?.count || 0) > 0;
+      } catch (_) {
+      }
+      if (primaryHasNovels) {
+        const result = await migrateNovelsAndChaptersFromPrimaryToSecondary({ removeFromPrimaryAfterVerify: false });
+        console.log(
+          `[DualDB] Auto-migrated novels & chapters from Primary DB -> Prisma DB: +${result.migratedNovels} novels, +${result.migratedChapters} chapters (total in Prisma DB: ${result.secondaryNovelsCount} novels, ${result.secondaryChaptersCount} chapters).`
+        );
+      }
+    } else {
+      console.log(`Secondary Novels DB ready (${secNovelsCount} novels, ${secChaptersCount} chapters).`);
+    }
+  } catch (err) {
+    console.error("[DualDB] Error initializing secondary Novels PostgreSQL schema/migration:", err);
+  }
+}
+async function ensureDbReady() {
+  const syncRoles = async (pgMode, pool, pgliteClient) => {
+    try {
+      const demoteOthersSql = "UPDATE users SET role = 'user' WHERE email NOT ILIKE '%ahmad.meshaal.2040%' AND email NOT ILIKE '%ahnad.meshaal.2040%';";
+      const updateAdminSql = "UPDATE users SET role = 'admin' WHERE email ILIKE '%ahmad.meshaal.2040%' OR email ILIKE '%ahnad.meshaal.2040%';";
+      if (pgMode && pool) {
+        await pool.query(demoteOthersSql);
+        await pool.query(updateAdminSql);
+      } else if (pgliteClient) {
+        await pgliteClient.exec(demoteOthersSql);
+        await pgliteClient.exec(updateAdminSql);
+      }
+    } catch (_) {
+    }
+  };
+  if (initPromise) {
+    await syncRoles(usePg && !!pgPool, pgPool, client);
+    return initPromise;
+  }
+  initPromise = (async () => {
+    let isPg = usePg && !!pgPool;
+    if (isPg && pgPool) {
+      try {
+        console.log("Testing Primary PostgreSQL connection...");
+        await pgPool.query("SELECT 1");
+        console.log("Primary PostgreSQL connection confirmed healthy.");
+      } catch (connErr) {
+        console.warn("Primary PostgreSQL connection failed (" + (connErr?.message || connErr) + ").");
+        console.warn("Gracefully shutting down dead PostgreSQL pool and switching to PGlite.");
+        try {
+          pgPool.end().catch(() => {
+          });
+        } catch (_) {
+        }
+        pgPool = null;
+        isPg = false;
+        usePg = false;
+        activeDb = initPGlite();
+      }
+    }
+    let primaryPopulated = false;
+    try {
+      const q = isPg && pgPool ? await pgPool.query("SELECT COUNT(*)::int as count FROM users") : client ? await client.query("SELECT COUNT(*)::int as count FROM users") : null;
+      if (q && q.rows && q.rows[0] && q.rows[0].count > 0) {
+        console.log(`Primary database is already populated with ${q.rows[0].count} users. Skipping seed.`);
+        primaryPopulated = true;
+      }
+    } catch (_) {
+    }
+    if (!primaryPopulated) {
+      const currentDir = typeof __dirname !== "undefined" ? __dirname : import_meta.url ? import_path.default.dirname((0, import_url.fileURLToPath)(import_meta.url)) : process.cwd();
+      const getSqlFilePath = (filename) => {
+        const candidates = [
+          import_path.default.join(process.cwd(), filename),
+          import_path.default.join(process.cwd(), "dist", filename),
+          import_path.default.join(currentDir, filename),
+          import_path.default.join(currentDir, "..", filename),
+          import_path.default.join(currentDir, "..", "..", "..", "..", filename)
+        ];
+        for (const p of candidates) {
+          if (p && import_fs.default.existsSync(p)) return p;
+        }
+        return null;
+      };
+      const fullSqlPath = getSqlFilePath("roayti-FULL-DATABASE.sql");
+      if (fullSqlPath) {
+        console.log(`Creating primary database tables from ${fullSqlPath}...`);
+        const fullSql = import_fs.default.readFileSync(fullSqlPath, "utf8");
+        const cleanedSql = fullSql.split("\n").filter((line) => !line.trim().startsWith("\\")).join("\n");
+        if (isPg && pgPool) {
+          try {
+            await pgPool.query(cleanedSql);
+            console.log("Primary PostgreSQL schema created successfully.");
+          } catch (err) {
+            console.error("Error running DDL on Primary PostgreSQL:", err);
+          }
+        } else if (client) {
+          const createTableRegex = /CREATE TABLE public\.[^;]+;/gs;
+          const createTables = cleanedSql.match(createTableRegex) || [];
+          for (const ddl of createTables) {
+            try {
+              await client.exec(ddl);
+            } catch (err) {
+              console.error("Error creating table in PGlite:", err);
+            }
+          }
+          console.log("PGlite schema created successfully.");
+        }
+      }
+      const cleanSqlPath = getSqlFilePath("clean_inserts_perfect.sql");
+      if (cleanSqlPath) {
+        console.log(`Loading seed data from ${cleanSqlPath}...`);
+        const cleanSql = import_fs.default.readFileSync(cleanSqlPath, "utf8");
+        const statements = cleanSql.split("-- STATEMENT_END --");
+        let successCount = 0;
+        let errorCount = 0;
+        for (let i = 0; i < statements.length; i++) {
+          const stmt = statements[i].trim();
+          if (!stmt) continue;
+          const isNovelOrChapterInsert = stmt.startsWith("INSERT INTO public.novels") || stmt.startsWith("INSERT INTO public.chapters");
+          try {
+            if (isNovelOrChapterInsert && useSeparateNovelsPg && novelsPgPool) {
+              await novelsPgPool.query(NOVELS_ONLY_DDL);
+              await novelsPgPool.query(stmt);
+            } else if (isPg && pgPool) {
+              await pgPool.query(stmt);
+            } else if (client) {
+              await client.exec(stmt);
+            }
+            successCount++;
+          } catch (err) {
+            errorCount++;
+          }
+          if (i % 20 === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+        }
+        console.log(`Database populated successfully! Success: ${successCount}, Errors: ${errorCount}`);
+      }
+    }
+    await syncRoles(isPg, pgPool, client);
+    const VIEWS_LOG_DDL = `
+      CREATE TABLE IF NOT EXISTS public.novel_views_log (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        novel_id text NOT NULL,
+        viewed_at timestamp without time zone DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_novel_views_log_period ON public.novel_views_log (viewed_at DESC, novel_id);
+    `;
+    try {
+      if (isPg && pgPool) {
+        await pgPool.query(VIEWS_LOG_DDL);
+      } else if (client) {
+        await client.exec(VIEWS_LOG_DDL);
+      }
+    } catch (_) {
+    }
+    await ensureSecondaryNovelsDbReady(isPg, pgPool, client);
+  })();
+  return initPromise;
+}
+ensureDbReady().catch(console.error);
+
+// api-server/src/lib/imageModeration.ts
 init_schema();
 var import_drizzle_orm = require("drizzle-orm");
 var BLACK_REPLACEMENT_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAIklEQVR4nO3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAA8G4wQAABiwCo9wAAAABJRU5ErkJggg==";
@@ -2736,7 +2357,6 @@ async function restoreUnapprovedBlackenedImages() {
 
 // api-server/src/routes/users.ts
 var import_express5 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm2 = require("drizzle-orm");
 var router5 = (0, import_express5.Router)();
@@ -2991,7 +2611,6 @@ var users_default = router5;
 // api-server/src/routes/novels.ts
 var import_crypto3 = __toESM(require("crypto"), 1);
 var import_express6 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm3 = require("drizzle-orm");
 var router6 = (0, import_express6.Router)();
@@ -3191,7 +2810,6 @@ var novels_default = router6;
 
 // api-server/src/routes/chapters.ts
 var import_express7 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm4 = require("drizzle-orm");
 var router7 = (0, import_express7.Router)();
@@ -3274,7 +2892,6 @@ var chapters_default = router7;
 
 // api-server/src/routes/follows.ts
 var import_express8 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm5 = require("drizzle-orm");
 var router8 = (0, import_express8.Router)();
@@ -3338,7 +2955,6 @@ var follows_default = router8;
 
 // api-server/src/routes/library.ts
 var import_express9 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm6 = require("drizzle-orm");
 var router9 = (0, import_express9.Router)();
@@ -3381,7 +2997,6 @@ var library_default = router9;
 
 // api-server/src/routes/progress.ts
 var import_express10 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm7 = require("drizzle-orm");
 var router10 = (0, import_express10.Router)();
@@ -3421,7 +3036,6 @@ var progress_default = router10;
 
 // api-server/src/routes/comments.ts
 var import_express11 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm8 = require("drizzle-orm");
 var router11 = (0, import_express11.Router)();
@@ -3489,7 +3103,6 @@ var comments_default = router11;
 
 // api-server/src/routes/characters.ts
 var import_express12 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm9 = require("drizzle-orm");
 var router12 = (0, import_express12.Router)();
@@ -3577,12 +3190,371 @@ router12.delete("/novels/:novelId/world-notes/:id", async (req, res) => {
 });
 var characters_default = router12;
 
-// api-server/src/routes/index.ts
-init_sitemap();
+// api-server/src/routes/sitemap.ts
+var import_express13 = require("express");
+init_schema();
+var import_drizzle_orm10 = require("drizzle-orm");
+var router13 = (0, import_express13.Router)();
+var SITE_NAME_AR = "\u0631\u0648\u0627\u064A\u062A\u064A - \u0645\u0646\u0635\u0629 \u0643\u062A\u0627\u0628\u0629 \u0648\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A";
+var SITE_NAME_EN = "Roayti - AI-Powered Novel & Story Writing and Reading Platform";
+var SITE_NAME = `${SITE_NAME_AR} | ${SITE_NAME_EN}`;
+var SITE_DESCRIPTION_AR = "\u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A Roayti \u0647\u064A \u0627\u0644\u0645\u0646\u0635\u0629 \u0627\u0644\u0631\u0627\u0626\u062F\u0629 \u0627\u0644\u0645\u062A\u062E\u0635\u0635\u0629 \u0641\u064A \u0642\u0631\u0627\u0621\u0629 \u0648\u0643\u062A\u0627\u0628\u0629 \u0648\u062A\u0623\u0644\u064A\u0641 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u062A\u0641\u0627\u0639\u0644\u064A\u0629 \u0648\u0646\u0634\u0631\u0647\u0627 \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0623\u062D\u062F\u062B \u062A\u0642\u0646\u064A\u0627\u062A \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A AI.";
+var SITE_DESCRIPTION_EN = "Roayti is the leading Arabic and international platform for reading, writing, authoring, and publishing interactive novels and stories using cutting-edge Artificial Intelligence (AI).";
+var SITE_DESCRIPTION = `${SITE_DESCRIPTION_AR} | ${SITE_DESCRIPTION_EN}`;
+var SITE_LOGO = "https://roayti.com/pwa-512x512.png";
+function escapeXml(unsafe) {
+  if (!unsafe) return "";
+  return unsafe.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "").replace(/\r?\n|\r/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;").trim();
+}
+var STATIC_SECTIONS = [
+  { path: "/", title: "\u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 - Home", description: "\u0627\u0644\u0635\u0641\u062D\u0629 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 \u0644\u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A \u0644\u0643\u062A\u0627\u0628\u0629 \u0648\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A | Home page of Roayti AI Novel Platform", priority: "1.0", changefreq: "daily" },
+  { path: "/?view=explore", title: "\u0627\u0633\u062A\u0643\u0634\u0627\u0641 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A - Explore Novels", description: "\u062A\u0635\u0641\u062D \u0648\u0627\u0633\u062A\u0643\u0634\u0641 \u0623\u062D\u062F\u062B \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 \u0628\u0645\u062E\u062A\u0644\u0641 \u0627\u0644\u062A\u0635\u0646\u064A\u0641\u0627\u062A | Explore latest published novels and stories", priority: "0.95", changefreq: "hourly" },
+  { path: "/?view=most-read", title: "\u0627\u0644\u0623\u0643\u062B\u0631 \u0642\u0631\u0627\u0621\u0629 - Most Read", description: "\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u0623\u0643\u062B\u0631 \u0634\u0639\u0628\u064A\u0629 \u0648\u062A\u0641\u0627\u0639\u0644\u0627\u064B \u0648\u0642\u0631\u0627\u0621\u0629 | Most popular and trending novels", priority: "0.9", changefreq: "daily" },
+  { path: "/?view=library", title: "\u0627\u0644\u0645\u0643\u062A\u0628\u0629 - Library", description: "\u0645\u0643\u062A\u0628\u0629 \u0627\u0644\u0642\u0627\u0631\u0626 \u0644\u062D\u0641\u0638 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0627\u0644\u0645\u0641\u0636\u0644\u0629 \u0648\u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 | Personal reading library and bookmarks", priority: "0.85", changefreq: "daily" },
+  { path: "/?view=ai-writer", title: "\u0627\u0644\u0643\u0627\u062A\u0628 \u0627\u0644\u0630\u0643\u064A - AI Writer", description: "\u0623\u062F\u0627\u0629 \u0643\u062A\u0627\u0628\u0629 \u0648\u062A\u0648\u0644\u064A\u062F \u0641\u0635\u0648\u0644 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0648\u0627\u0644\u0634\u062E\u0635\u064A\u0627\u062A \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A | AI-powered creative novel writing tool", priority: "0.9", changefreq: "weekly" },
+  { path: "/?view=ai-books", title: "\u0643\u062A\u0628 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A - AI Books", description: "\u0645\u062C\u0645\u0648\u0639\u0629 \u0627\u0644\u0643\u062A\u0628 \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u0645\u0648\u0644\u062F\u0629 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0645\u0639 \u062A\u062D\u0644\u064A\u0644\u0627\u062A \u0630\u0643\u064A\u0629 | Curated AI books and story collections", priority: "0.85", changefreq: "weekly" },
+  { path: "/?view=dashboard", title: "\u0644\u0648\u062D\u0629 \u0627\u0644\u062A\u062D\u0643\u0645 - Dashboard", description: "\u0625\u062F\u0627\u0631\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0641\u0635\u0648\u0644 \u0648\u0627\u0644\u0625\u062D\u0635\u0627\u0626\u064A\u0627\u062A \u0648\u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u0642\u0631\u0627\u0621 | Author management dashboard", priority: "0.8", changefreq: "weekly" },
+  { path: "/?view=sitemap", title: "\u062E\u0631\u064A\u0637\u0629 \u0627\u0644\u0645\u0648\u0642\u0639 - Sitemap", description: "\u0641\u0647\u0631\u0633 \u0634\u0627\u0645\u0644 \u0644\u0643\u0627\u0641\u0629 \u0635\u0641\u062D\u0627\u062A \u0648\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0641\u0635\u0648\u0644 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A | Complete directory and sitemap index", priority: "0.8", changefreq: "daily" },
+  { path: "/#about", title: "\u0639\u0646 \u0627\u0644\u0645\u0646\u0635\u0629 - About Us", description: "\u062A\u0639\u0631\u0641 \u0639\u0644\u0649 \u0631\u0624\u064A\u0629 \u0648\u0631\u0633\u0627\u0644\u0629 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A \u0644\u062A\u0637\u0648\u064A\u0631 \u0627\u0644\u0623\u062F\u0628 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A | About Roayti platform and vision", priority: "0.6", changefreq: "monthly" },
+  { path: "/#privacy", title: "\u0633\u064A\u0627\u0633\u0629 \u0627\u0644\u062E\u0635\u0648\u0635\u064A\u0629 - Privacy Policy", description: "\u0633\u064A\u0627\u0633\u0629 \u062D\u0645\u0627\u064A\u0629 \u0628\u064A\u0627\u0646\u0627\u062A \u0648\u062E\u0635\u0648\u0635\u064A\u0629 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645\u064A\u0646 | User privacy policy and data protection", priority: "0.5", changefreq: "monthly" },
+  { path: "/#terms", title: "\u0634\u0631\u0648\u0637 \u0627\u0644\u0627\u0633\u062A\u062E\u062F\u0627\u0645 - Terms of Service", description: "\u0627\u0644\u0634\u0631\u0648\u0637 \u0648\u0627\u0644\u0623\u062D\u0643\u0627\u0645 \u0627\u0644\u062E\u0627\u0635\u0629 \u0628\u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0648\u0646\u0634\u0631 \u0627\u0644\u0645\u062D\u062A\u0648\u0649 | Terms and conditions of service", priority: "0.5", changefreq: "monthly" },
+  { path: "/#contact", title: "\u0627\u062A\u0635\u0644 \u0628\u0646\u0627 - Contact Us", description: "\u062A\u0648\u0627\u0635\u0644 \u0645\u0639 \u0641\u0631\u064A\u0642 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A \u0644\u0644\u0627\u0633\u062A\u0641\u0633\u0627\u0631\u0627\u062A \u0648\u0627\u0644\u062F\u0639\u0645 | Contact Roayti support and team", priority: "0.6", changefreq: "monthly" }
+];
+async function generateSitemapXml(hostUrl) {
+  let baseUrl = "https://roayti.com";
+  if (hostUrl && !hostUrl.includes("localhost") && !hostUrl.includes("127.0.0.1")) {
+    baseUrl = hostUrl.replace(/\/$/, "");
+    if (!baseUrl.startsWith("http")) {
+      baseUrl = `https://${baseUrl}`;
+    }
+  }
+  const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
+  let xml = `<?xml version="1.0" encoding="UTF-8"?>
+`;
+  xml += `<!-- ================================================================== -->
+`;
+  xml += `<!-- Site Name: ${escapeXml(SITE_NAME_AR)} | ${escapeXml(SITE_NAME_EN)} -->
+`;
+  xml += `<!-- Description (AR): ${escapeXml(SITE_DESCRIPTION_AR)} -->
+`;
+  xml += `<!-- Description (EN): ${escapeXml(SITE_DESCRIPTION_EN)} -->
+`;
+  xml += `<!-- Generated At: ${today} -->
+`;
+  xml += `<!-- ================================================================== -->
+`;
+  xml += `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+`;
+  xml += `        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"
+`;
+  xml += `        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+
+`;
+  xml += `  <!-- \u2500\u2500 1. \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0648\u0627\u0644\u0623\u0642\u0633\u0627\u0645 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 (Core Pages) \u2500\u2500 -->
+`;
+  for (const page of STATIC_SECTIONS) {
+    xml += `  <url>
+`;
+    xml += `    <loc>${baseUrl}${page.path}</loc>
+`;
+    xml += `    <lastmod>${today}</lastmod>
+`;
+    xml += `    <changefreq>${page.changefreq}</changefreq>
+`;
+    xml += `    <priority>${page.priority}</priority>
+`;
+    xml += `    <image:image>
+`;
+    xml += `      <image:loc>${SITE_LOGO}</image:loc>
+`;
+    xml += `      <image:title>${escapeXml(page.title)}</image:title>
+`;
+    xml += `      <image:caption>${escapeXml(page.description)}</image:caption>
+`;
+    xml += `    </image:image>
+`;
+    xml += `  </url>
+`;
+  }
+  xml += `
+  <!-- \u2500\u2500 2. \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 \u0641\u0642\u0637 (Published Novels Only) \u2500\u2500 -->
+`;
+  const publishedNovelIds = /* @__PURE__ */ new Set();
+  try {
+    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
+    for (const novel of novels) {
+      if (!novel.id) continue;
+      publishedNovelIds.add(novel.id);
+      const lastmod = novel.updatedAt ? new Date(novel.updatedAt).toISOString().split("T")[0] : today;
+      const titleEsc = escapeXml(novel.title || "\u0631\u0648\u0627\u064A\u0629");
+      const rawSummary = novel.summary ? novel.summary.slice(0, 250) : `\u0631\u0648\u0627\u064A\u0629 ${novel.title} \u0639\u0644\u0649 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A`;
+      const summaryEsc = escapeXml(rawSummary);
+      const coverImg = novel.coverImage && novel.coverImage.startsWith("http") ? escapeXml(novel.coverImage) : SITE_LOGO;
+      xml += `  <url>
+`;
+      xml += `    <loc>${baseUrl}/?novelId=${novel.id}</loc>
+`;
+      xml += `    <lastmod>${lastmod}</lastmod>
+`;
+      xml += `    <changefreq>daily</changefreq>
+`;
+      xml += `    <priority>0.95</priority>
+`;
+      xml += `    <image:image>
+`;
+      xml += `      <image:loc>${coverImg}</image:loc>
+`;
+      xml += `      <image:title>${titleEsc}</image:title>
+`;
+      xml += `      <image:caption>${summaryEsc}</image:caption>
+`;
+      xml += `    </image:image>
+`;
+      xml += `  </url>
+`;
+      xml += `  <url>
+`;
+      xml += `    <loc>${baseUrl}/novel/${novel.id}</loc>
+`;
+      xml += `    <lastmod>${lastmod}</lastmod>
+`;
+      xml += `    <changefreq>daily</changefreq>
+`;
+      xml += `    <priority>0.90</priority>
+`;
+      xml += `    <image:image>
+`;
+      xml += `      <image:loc>${coverImg}</image:loc>
+`;
+      xml += `      <image:title>${titleEsc}</image:title>
+`;
+      xml += `      <image:caption>${summaryEsc}</image:caption>
+`;
+      xml += `    </image:image>
+`;
+      xml += `  </url>
+`;
+    }
+  } catch (err) {
+    console.error("Error fetching novels for sitemap:", err);
+  }
+  xml += `
+  <!-- \u2500\u2500 3. \u0641\u0635\u0648\u0644 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 (Chapters of Published Novels) \u2500\u2500 -->
+`;
+  try {
+    const chapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
+    const filteredChapters = chapters.filter((ch) => publishedNovelIds.has(ch.novelId));
+    for (const ch of filteredChapters) {
+      if (!ch.id || !ch.novelId) continue;
+      const lastmod = ch.updatedAt ? new Date(ch.updatedAt).toISOString().split("T")[0] : today;
+      const chapTitle = escapeXml(ch.title || "\u0641\u0635\u0644");
+      xml += `  <url>
+`;
+      xml += `    <loc>${baseUrl}/?novelId=${ch.novelId}&amp;chapterId=${ch.id}</loc>
+`;
+      xml += `    <lastmod>${lastmod}</lastmod>
+`;
+      xml += `    <changefreq>weekly</changefreq>
+`;
+      xml += `    <priority>0.80</priority>
+`;
+      xml += `    <image:image>
+`;
+      xml += `      <image:loc>${SITE_LOGO}</image:loc>
+`;
+      xml += `      <image:title>${chapTitle}</image:title>
+`;
+      xml += `    </image:image>
+`;
+      xml += `  </url>
+`;
+    }
+  } catch (err) {
+    console.error("Error fetching chapters for sitemap:", err);
+  }
+  xml += `
+  <!-- \u2500\u2500 4. \u0627\u0644\u0643\u062A\u0627\u0628 \u0648\u0627\u0644\u0645\u0624\u0644\u0641\u0648\u0646 (Authors) \u2500\u2500 -->
+`;
+  try {
+    const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
+    for (const user of users) {
+      if (!user.uid) continue;
+      const lastmod = user.updatedAt ? new Date(user.updatedAt).toISOString().split("T")[0] : today;
+      const userParam = user.username ? `username=${encodeURIComponent(user.username)}` : `profileUid=${user.uid}`;
+      const authorName = escapeXml(user.displayName || user.username || "\u0643\u0627\u062A\u0628");
+      const userPhoto = user.photoURL && user.photoURL.startsWith("http") ? escapeXml(user.photoURL) : SITE_LOGO;
+      xml += `  <url>
+`;
+      xml += `    <loc>${baseUrl}/?${userParam}</loc>
+`;
+      xml += `    <lastmod>${lastmod}</lastmod>
+`;
+      xml += `    <changefreq>weekly</changefreq>
+`;
+      xml += `    <priority>0.70</priority>
+`;
+      xml += `    <image:image>
+`;
+      xml += `      <image:loc>${userPhoto}</image:loc>
+`;
+      xml += `      <image:title>\u0645\u0644\u0641 \u0627\u0644\u0643\u0627\u062A\u0628 ${authorName}</image:title>
+`;
+      xml += `    </image:image>
+`;
+      xml += `  </url>
+`;
+    }
+  } catch (err) {
+    console.error("Error fetching users for sitemap:", err);
+  }
+  xml += `</urlset>`;
+  return xml;
+}
+async function generateSitemapHtml(hostUrl) {
+  let baseUrl = "https://roayti.com";
+  if (hostUrl && !hostUrl.includes("localhost") && !hostUrl.includes("127.0.0.1")) {
+    baseUrl = hostUrl.replace(/\/$/, "");
+    if (!baseUrl.startsWith("http")) baseUrl = `https://${baseUrl}`;
+  }
+  const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
+  const publishedNovelIds = new Set(novels.map((n) => n.id));
+  const allChapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
+  const chapters = allChapters.filter((ch) => publishedNovelIds.has(ch.novelId));
+  const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
+  return `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>\u062E\u0631\u064A\u0637\u0629 \u0627\u0644\u0645\u0648\u0642\u0639 \u0648\u0627\u0644\u0641\u0647\u0631\u0633 \u0627\u0644\u0634\u0627\u0645\u0644 | ${SITE_NAME}</title>
+  <meta name="description" content="${SITE_DESCRIPTION}">
+  <link rel="canonical" href="${baseUrl}/sitemap.html">
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; padding: 2rem 1rem; line-height: 1.8; }
+    .container { max-width: 1100px; margin: 0 auto; }
+    header { border-bottom: 1px solid #334155; padding-bottom: 1.5rem; margin-bottom: 2rem; }
+    h1 { font-size: 1.8rem; color: #38bdf8; margin-bottom: 0.5rem; }
+    h2 { font-size: 1.4rem; color: #f59e0b; margin-top: 2rem; border-bottom: 1px solid #1e293b; padding-bottom: 0.5rem; }
+    p.lead { color: #94a3b8; font-size: 1rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 1rem; margin-top: 1rem; }
+    .card { background: #1e293b; padding: 1.2rem; border-radius: 12px; border: 1px solid #334155; transition: transform 0.2s; }
+    .card:hover { transform: translateY(-3px); border-color: #38bdf8; }
+    .card a { color: #38bdf8; text-decoration: none; font-weight: bold; font-size: 1.05rem; display: block; margin-bottom: 0.4rem; }
+    .card a:hover { text-decoration: underline; }
+    .card p { color: #cbd5e1; font-size: 0.85rem; margin: 0; }
+    .list { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+    .list li a { display: inline-block; background: #1e293b; color: #cbd5e1; padding: 0.4rem 0.8rem; border-radius: 6px; text-decoration: none; font-size: 0.85rem; border: 1px solid #334155; }
+    .list li a:hover { background: #38bdf8; color: #0f172a; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>\u{1F5FA}\uFE0F \u062E\u0631\u064A\u0637\u0629 \u0627\u0644\u0645\u0648\u0642\u0639 \u0648\u0627\u0644\u0641\u0647\u0631\u0633 \u0627\u0644\u0643\u0627\u0645\u0644 - \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A</h1>
+      <p class="lead">${SITE_DESCRIPTION}</p>
+      <p style="color: #64748b; font-size: 0.85rem;">\u0631\u0627\u0628\u0637 \u062E\u0631\u064A\u0637\u0629 XML \u0644\u0645\u062D\u0631\u0643\u0627\u062A \u0627\u0644\u0628\u062D\u062B: <a href="${baseUrl}/sitemap.xml" style="color: #38bdf8;">sitemap.xml</a></p>
+    </header>
+
+    <h2>\u{1F4CC} \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0648\u0627\u0644\u0623\u0642\u0633\u0627\u0645 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629</h2>
+    <div class="grid">
+      ${STATIC_SECTIONS.map((s) => `
+        <div class="card">
+          <a href="${baseUrl}${s.path}">${s.title}</a>
+          <p>${s.description}</p>
+        </div>
+      `).join("")}
+    </div>
+
+    <h2>\u{1F4DA} \u0641\u0647\u0631\u0633 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 (${novels.length} \u0631\u0648\u0627\u064A\u0629)</h2>
+    <div class="grid">
+      ${novels.map((n) => `
+        <div class="card">
+          <a href="${baseUrl}/?novelId=${n.id}">\u{1F4D6} ${n.title}</a>
+          <p>${n.summary ? n.summary.slice(0, 140) + "..." : "\u0627\u0642\u0631\u0623 \u0647\u0630\u0647 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 \u0643\u0627\u0645\u0644\u0629 \u0639\u0644\u0649 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A"}</p>
+        </div>
+      `).join("")}
+    </div>
+
+    <h2>\u270D\uFE0F \u0627\u0644\u0643\u062A\u0627\u0628 \u0648\u0627\u0644\u0645\u0624\u0644\u0641\u0648\u0646 (${users.length} \u0645\u0624\u0644\u0641)</h2>
+    <ul class="list">
+      ${users.map((u) => `
+        <li>
+          <a href="${baseUrl}/?${u.username ? `username=${encodeURIComponent(u.username)}` : `profileUid=${u.uid}`}">
+            \u{1F464} ${u.displayName || u.username || "\u0643\u0627\u062A\u0628"}
+          </a>
+        </li>
+      `).join("")}
+    </ul>
+
+    <h2>\u{1F4D1} \u0641\u0635\u0648\u0644 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 (${chapters.length} \u0641\u0635\u0644)</h2>
+    <ul class="list">
+      ${chapters.slice(0, 100).map((c) => `
+        <li>
+          <a href="${baseUrl}/?novelId=${c.novelId}&amp;chapterId=${c.id}">
+            \u{1F4C4} ${c.title}
+          </a>
+        </li>
+      `).join("")}
+    </ul>
+  </div>
+</body>
+</html>`;
+}
+router13.get("/sitemap.xml", async (req, res) => {
+  try {
+    const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
+    const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+    const fullHost = `${proto}://${host}`;
+    const xml = await generateSitemapXml(fullHost);
+    res.header("Content-Type", "application/xml; charset=utf-8");
+    res.header("Cache-Control", "public, max-age=3600, s-maxage=3600");
+    res.status(200).send(xml);
+  } catch (e) {
+    req.log.error(e);
+    res.status(500).send("Error generating sitemap");
+  }
+});
+router13.get(["/sitemap.html", "/sitemap-view"], async (req, res) => {
+  try {
+    const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
+    const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+    const html = await generateSitemapHtml(`${proto}://${host}`);
+    res.header("Content-Type", "text/html; charset=utf-8");
+    res.status(200).send(html);
+  } catch (e) {
+    req.log.error(e);
+    res.status(500).send("Error generating HTML sitemap");
+  }
+});
+router13.get("/sitemap-data", async (req, res) => {
+  try {
+    const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
+    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
+    const publishedNovelIds = new Set(novels.map((n) => n.id));
+    const allChapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
+    const chapters = allChapters.filter((ch) => publishedNovelIds.has(ch.novelId));
+    const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
+    res.json({
+      siteName: SITE_NAME,
+      siteDescription: SITE_DESCRIPTION,
+      host: `https://${host}`,
+      totalNovels: novels.length,
+      totalChapters: chapters.length,
+      totalAuthors: users.length,
+      staticPages: STATIC_SECTIONS,
+      novels,
+      chapters,
+      users
+    });
+  } catch (e) {
+    req.log.error(e);
+    res.status(500).json({ error: e.message });
+  }
+});
+var sitemap_default = router13;
 
 // api-server/src/routes/externalApi.ts
 var import_express14 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm11 = require("drizzle-orm");
 var import_crypto4 = __toESM(require("crypto"), 1);
@@ -3881,7 +3853,6 @@ var externalApi_default = router14;
 
 // api-server/src/routes/notifications.ts
 var import_express15 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm12 = require("drizzle-orm");
 var router15 = (0, import_express15.Router)();
@@ -4046,7 +4017,6 @@ var notifications_default = router15;
 
 // api-server/src/routes/moderation.ts
 var import_express16 = require("express");
-init_src();
 init_schema();
 var import_drizzle_orm13 = require("drizzle-orm");
 var router16 = (0, import_express16.Router)();
@@ -4299,7 +4269,6 @@ var logger = (0, import_pino.default)({
 });
 
 // api-server/src/app.ts
-init_src();
 var app = (0, import_express18.default)();
 var didRunStartupRestore = false;
 app.use(
@@ -4349,9 +4318,55 @@ app.use("/api", (err, _req, res, _next) => {
 });
 var app_default = app;
 
+// api-server/src/seo.ts
+function resolveBaseUrl(req) {
+  const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
+  const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+  return `${proto}://${host}`;
+}
+function registerSeoRoutes(app2) {
+  app2.get("/sitemap.xml", async (req, res) => {
+    try {
+      await ensureDbReady().catch(() => {
+      });
+      const xml = await generateSitemapXml(resolveBaseUrl(req));
+      res.header("Content-Type", "application/xml; charset=utf-8");
+      res.header("Cache-Control", "public, max-age=3600, s-maxage=3600");
+      res.status(200).send(xml);
+    } catch {
+      res.status(500).send("Error generating sitemap");
+    }
+  });
+  app2.get(["/sitemap.html", "/sitemap-view"], async (req, res) => {
+    try {
+      await ensureDbReady().catch(() => {
+      });
+      const html = await generateSitemapHtml(resolveBaseUrl(req));
+      res.header("Content-Type", "text/html; charset=utf-8");
+      res.status(200).send(html);
+    } catch {
+      res.status(500).send("Error generating HTML sitemap");
+    }
+  });
+  app2.get("/robots.txt", (req, res) => {
+    const robotsTxt = `User-agent: *
+Allow: /
+
+Sitemap: ${resolveBaseUrl(req)}/sitemap.xml
+`;
+    res.header("Content-Type", "text/plain; charset=utf-8");
+    res.send(robotsTxt);
+  });
+  app2.get("/ads.txt", (_req, res) => {
+    res.header("Content-Type", "text/plain; charset=utf-8");
+    res.header("Cache-Control", "public, max-age=86400");
+    res.send(
+      "google.com, pub-7108609286164560, DIRECT, f08c47fec0942fa0\ngoogle.com, pub-7086144983381280, DIRECT, f08c47fec0942fa0\n"
+    );
+  });
+}
+
 // server.ts
-init_sitemap();
-init_src();
 init_schema();
 var import_drizzle_orm14 = require("drizzle-orm");
 async function startServer() {
@@ -4373,50 +4388,7 @@ async function startServer() {
     const filePath = import_path3.default.join(process.cwd(), "roayti-full-project.zip");
     res.download(filePath, "roayti-full-project.zip");
   });
-  app2.get("/sitemap.xml", async (req, res) => {
-    try {
-      const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-      const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
-      const fullHost = `${proto}://${host}`;
-      const xml = await generateSitemapXml(fullHost);
-      res.header("Content-Type", "application/xml; charset=utf-8");
-      res.header("Cache-Control", "public, max-age=3600, s-maxage=3600");
-      res.status(200).send(xml);
-    } catch (err) {
-      res.status(500).send("Error generating sitemap");
-    }
-  });
-  app2.get(["/sitemap.html", "/sitemap-view"], async (req, res) => {
-    try {
-      const { generateSitemapHtml: generateSitemapHtml2 } = await Promise.resolve().then(() => (init_sitemap(), sitemap_exports));
-      const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-      const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
-      const fullHost = `${proto}://${host}`;
-      const html = await generateSitemapHtml2(fullHost);
-      res.header("Content-Type", "text/html; charset=utf-8");
-      res.status(200).send(html);
-    } catch (err) {
-      res.status(500).send("Error generating HTML sitemap");
-    }
-  });
-  app2.get("/robots.txt", (req, res) => {
-    const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-    const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
-    const robotsTxt = `User-agent: *
-Allow: /
-
-Sitemap: ${proto}://${host}/sitemap.xml
-`;
-    res.header("Content-Type", "text/plain; charset=utf-8");
-    res.send(robotsTxt);
-  });
-  app2.get("/ads.txt", (req, res) => {
-    res.header("Content-Type", "text/plain; charset=utf-8");
-    res.header("Cache-Control", "public, max-age=86400");
-    res.send(
-      "google.com, pub-7108609286164560, DIRECT, f08c47fec0942fa0\ngoogle.com, pub-7086144983381280, DIRECT, f08c47fec0942fa0\n"
-    );
-  });
+  registerSeoRoutes(app2);
   app2.use(app_default);
   const isProduction = process.env.NODE_ENV === "production" || import_fs3.default.existsSync(import_path3.default.join(process.cwd(), "dist", "index.html"));
   if (!isProduction) {

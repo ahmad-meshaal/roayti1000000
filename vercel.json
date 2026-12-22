@@ -2,8 +2,12 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api" },
-    { "source": "/sitemap.xml", "destination": "/api" },
+    { "source": "/api/(.*)", "destination": "/api/index.cjs" },
+    { "source": "/sitemap.xml", "destination": "/api/index.cjs" },
+    { "source": "/sitemap.html", "destination": "/api/index.cjs" },
+    { "source": "/sitemap-view", "destination": "/api/index.cjs" },
+    { "source": "/robots.txt", "destination": "/api/index.cjs" },
+    { "source": "/ads.txt", "destination": "/api/index.cjs" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
