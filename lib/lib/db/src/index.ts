@@ -77,12 +77,22 @@ CREATE INDEX IF NOT EXISTS idx_chapters_novel_id_order ON public.chapters (novel
 
 function initPGlite() {
   if (!client) {
-    try {
-      const dbPath = path.join(process.cwd(), "database.pglite");
-      client = new PGlite(dbPath);
-      console.log(`PGlite initialized successfully on-disk at ${dbPath}.`);
-    } catch (err) {
-      console.error("Failed to initialize PGlite on disk, falling back to memory:", err);
+    const candidateDirs = process.env.VERCEL
+      ? ["/tmp/database.pglite"]
+      : [path.join(process.cwd(), "database.pglite"), "/tmp/database.pglite"];
+    for (const dbPath of candidateDirs) {
+      try {
+        fs.mkdirSync(dbPath, { recursive: true });
+        fs.accessSync(dbPath, fs.constants.W_OK);
+        client = new PGlite(dbPath);
+        console.log(`PGlite initialized successfully on-disk at ${dbPath}.`);
+        break;
+      } catch (err) {
+        console.warn(`Cannot use PGlite disk path ${dbPath}, trying next fallback:`, err);
+      }
+    }
+    if (!client) {
+      console.warn("Falling back to in-memory PGlite.");
       client = new PGlite();
     }
   }

@@ -189,12 +189,20 @@ var init_schema = __esm({
 // lib/lib/db/src/index.ts
 function initPGlite() {
   if (!client) {
-    try {
-      const dbPath = import_path.default.join(process.cwd(), "database.pglite");
-      client = new import_pglite.PGlite(dbPath);
-      console.log(`PGlite initialized successfully on-disk at ${dbPath}.`);
-    } catch (err) {
-      console.error("Failed to initialize PGlite on disk, falling back to memory:", err);
+    const candidateDirs = process.env.VERCEL ? ["/tmp/database.pglite"] : [import_path.default.join(process.cwd(), "database.pglite"), "/tmp/database.pglite"];
+    for (const dbPath of candidateDirs) {
+      try {
+        import_fs.default.mkdirSync(dbPath, { recursive: true });
+        import_fs.default.accessSync(dbPath, import_fs.default.constants.W_OK);
+        client = new import_pglite.PGlite(dbPath);
+        console.log(`PGlite initialized successfully on-disk at ${dbPath}.`);
+        break;
+      } catch (err) {
+        console.warn(`Cannot use PGlite disk path ${dbPath}, trying next fallback:`, err);
+      }
+    }
+    if (!client) {
+      console.warn("Falling back to in-memory PGlite.");
       client = new import_pglite.PGlite();
     }
   }
