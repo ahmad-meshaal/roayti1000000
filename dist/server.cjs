@@ -610,7 +610,15 @@ var router = (0, import_express.Router)();
 router.get("/healthz", async (_req, res) => {
   await ensureDbReady().catch(() => {
   });
-  res.json({ status: "ok", ...getDbDiagnostics() });
+  const envKeys = Object.keys(process.env).filter(
+    (k) => /DB|DATABASE|NOVEL|PRISMA|GEMINI|VERCEL_ENV/i.test(k)
+  );
+  res.json({
+    status: "ok",
+    vercelEnv: process.env.VERCEL_ENV || null,
+    envKeys,
+    ...getDbDiagnostics()
+  });
 });
 var health_default = router;
 
