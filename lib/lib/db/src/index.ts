@@ -24,8 +24,8 @@ let novelsPgPool: pg.Pool | null = null;
 let activeNovelsDb: any = null;
 let useSeparateNovelsPg = false;
 
-const dbUrl = (process.env.DATABASE_URL || "").trim();
-const rawNovelsDbUrl = (
+let dbUrl = (process.env.DATABASE_URL || "").trim();
+let rawNovelsDbUrl = (
   process.env.NOVELS_DATABASE_URL ||
   process.env.PRISMA_DATABASE_URL ||
   process.env.NOVELS_PRISMA_DATABASE_URL ||
@@ -115,47 +115,61 @@ function createPgPool(connectionString: string, label: string): pg.Pool {
   return pool;
 }
 
-if (dbUrl) {
-  try {
-    pgPool = createPgPool(dbUrl, "Primary DB");
-    activeDb = drizzlePg(pgPool, { schema });
-    usePg = true;
-    console.log("Configured Primary PostgreSQL connection pool (users/social/app data).");
-  } catch (err: any) {
-    lastPrimaryError = err?.message || String(err);
-    console.error("Failed to create Primary PostgreSQL pool, falling back to PGlite:", err);
+function configurePrimaryPoolFromEnv() {
+  dbUrl = (process.env.DATABASE_URL || "").trim();
+  if (dbUrl && !pgPool) {
+    try {
+      pgPool = createPgPool(dbUrl, "Primary DB");
+      activeDb = drizzlePg(pgPool, { schema });
+      usePg = true;
+      console.log("Configured Primary PostgreSQL connection pool (users/social/app data).");
+    } catch (err: any) {
+      lastPrimaryError = err?.message || String(err);
+      console.error("Failed to create Primary PostgreSQL pool, falling back to PGlite:", err);
+      activeDb = initPGlite();
+      usePg = false;
+    }
+  } else if (!dbUrl && !activeDb) {
     activeDb = initPGlite();
     usePg = false;
   }
-} else {
-  activeDb = initPGlite();
-  usePg = false;
 }
 
-if (rawNovelsDbUrl) {
-  if (rawNovelsDbUrl.startsWith("prisma+postgres://")) {
-    console.warn(
-      "[DualDB] NOVELS_DATABASE_URL uses prisma+postgres:// Accelerate URL. Please provide the Direct TCP postgres:// connection string from Prisma Console so pg/Drizzle can connect directly."
-    );
-  } else {
-    try {
-      novelsPgPool = createPgPool(rawNovelsDbUrl, "Novels Prisma DB");
-      activeNovelsDb = drizzlePg(novelsPgPool, {
-        schema: {
-          novelsTable: schema.novelsTable,
-          chaptersTable: schema.chaptersTable,
-        },
-      });
-      useSeparateNovelsPg = true;
-      console.log("Configured Secondary Novels/Chapters PostgreSQL pool (Prisma Postgres).");
-    } catch (err: any) {
-      lastNovelsError = err?.message || String(err);
-      console.error("Failed to create Secondary Novels PostgreSQL pool, falling back to primary DB:", err);
-      activeNovelsDb = null;
-      useSeparateNovelsPg = false;
+function configureNovelsPoolFromEnv() {
+  rawNovelsDbUrl = (
+    process.env.NOVELS_DATABASE_URL ||
+    process.env.PRISMA_DATABASE_URL ||
+    process.env.NOVELS_PRISMA_DATABASE_URL ||
+    ""
+  ).trim();
+  if (rawNovelsDbUrl && !novelsPgPool) {
+    if (rawNovelsDbUrl.startsWith("prisma+postgres://")) {
+      console.warn(
+        "[DualDB] NOVELS_DATABASE_URL uses prisma+postgres:// Accelerate URL. Please provide the Direct TCP postgres:// connection string from Prisma Console so pg/Drizzle can connect directly."
+      );
+    } else {
+      try {
+        novelsPgPool = createPgPool(rawNovelsDbUrl, "Novels Prisma DB");
+        activeNovelsDb = drizzlePg(novelsPgPool, {
+          schema: {
+            novelsTable: schema.novelsTable,
+            chaptersTable: schema.chaptersTable,
+          },
+        });
+        useSeparateNovelsPg = true;
+        console.log("Configured Secondary Novels/Chapters PostgreSQL pool (Prisma Postgres).");
+      } catch (err: any) {
+        lastNovelsError = err?.message || String(err);
+        console.error("Failed to create Secondary Novels PostgreSQL pool, falling back to primary DB:", err);
+        activeNovelsDb = null;
+        useSeparateNovelsPg = false;
+      }
     }
   }
 }
+
+configurePrimaryPoolFromEnv();
+configureNovelsPoolFromEnv();
 
 // Primary database: everything EXCEPT novels & chapters
 export const db: any = new Proxy({} as any, {
@@ -350,6 +364,8 @@ export async function ensureDbReady() {
   }
 
   initPromise = (async () => {
+    configurePrimaryPoolFromEnv();
+    configureNovelsPoolFromEnv();
     let isPg = usePg && !!pgPool;
 
     // Verify Primary PostgreSQL connection if configured

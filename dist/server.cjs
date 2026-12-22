@@ -308,46 +308,54 @@ function createPgPool(connectionString, label) {
   });
   return pool;
 }
-if (dbUrl) {
-  try {
-    pgPool = createPgPool(dbUrl, "Primary DB");
-    activeDb = (0, import_node_postgres.drizzle)(pgPool, { schema: schema_exports });
-    usePg = true;
-    console.log("Configured Primary PostgreSQL connection pool (users/social/app data).");
-  } catch (err) {
-    lastPrimaryError = err?.message || String(err);
-    console.error("Failed to create Primary PostgreSQL pool, falling back to PGlite:", err);
+function configurePrimaryPoolFromEnv() {
+  dbUrl = (process.env.DATABASE_URL || "").trim();
+  if (dbUrl && !pgPool) {
+    try {
+      pgPool = createPgPool(dbUrl, "Primary DB");
+      activeDb = (0, import_node_postgres.drizzle)(pgPool, { schema: schema_exports });
+      usePg = true;
+      console.log("Configured Primary PostgreSQL connection pool (users/social/app data).");
+    } catch (err) {
+      lastPrimaryError = err?.message || String(err);
+      console.error("Failed to create Primary PostgreSQL pool, falling back to PGlite:", err);
+      activeDb = initPGlite();
+      usePg = false;
+    }
+  } else if (!dbUrl && !activeDb) {
     activeDb = initPGlite();
     usePg = false;
   }
-} else {
-  activeDb = initPGlite();
-  usePg = false;
 }
-if (rawNovelsDbUrl) {
-  if (rawNovelsDbUrl.startsWith("prisma+postgres://")) {
-    console.warn(
-      "[DualDB] NOVELS_DATABASE_URL uses prisma+postgres:// Accelerate URL. Please provide the Direct TCP postgres:// connection string from Prisma Console so pg/Drizzle can connect directly."
-    );
-  } else {
-    try {
-      novelsPgPool = createPgPool(rawNovelsDbUrl, "Novels Prisma DB");
-      activeNovelsDb = (0, import_node_postgres.drizzle)(novelsPgPool, {
-        schema: {
-          novelsTable,
-          chaptersTable
-        }
-      });
-      useSeparateNovelsPg = true;
-      console.log("Configured Secondary Novels/Chapters PostgreSQL pool (Prisma Postgres).");
-    } catch (err) {
-      lastNovelsError = err?.message || String(err);
-      console.error("Failed to create Secondary Novels PostgreSQL pool, falling back to primary DB:", err);
-      activeNovelsDb = null;
-      useSeparateNovelsPg = false;
+function configureNovelsPoolFromEnv() {
+  rawNovelsDbUrl = (process.env.NOVELS_DATABASE_URL || process.env.PRISMA_DATABASE_URL || process.env.NOVELS_PRISMA_DATABASE_URL || "").trim();
+  if (rawNovelsDbUrl && !novelsPgPool) {
+    if (rawNovelsDbUrl.startsWith("prisma+postgres://")) {
+      console.warn(
+        "[DualDB] NOVELS_DATABASE_URL uses prisma+postgres:// Accelerate URL. Please provide the Direct TCP postgres:// connection string from Prisma Console so pg/Drizzle can connect directly."
+      );
+    } else {
+      try {
+        novelsPgPool = createPgPool(rawNovelsDbUrl, "Novels Prisma DB");
+        activeNovelsDb = (0, import_node_postgres.drizzle)(novelsPgPool, {
+          schema: {
+            novelsTable,
+            chaptersTable
+          }
+        });
+        useSeparateNovelsPg = true;
+        console.log("Configured Secondary Novels/Chapters PostgreSQL pool (Prisma Postgres).");
+      } catch (err) {
+        lastNovelsError = err?.message || String(err);
+        console.error("Failed to create Secondary Novels PostgreSQL pool, falling back to primary DB:", err);
+        activeNovelsDb = null;
+        useSeparateNovelsPg = false;
+      }
     }
   }
 }
+configurePrimaryPoolFromEnv();
+configureNovelsPoolFromEnv();
 var db = new Proxy({}, {
   get(_target, prop) {
     const current = activeDb || initPGlite();
@@ -481,6 +489,8 @@ async function ensureDbReady() {
     return initPromise;
   }
   initPromise = (async () => {
+    configurePrimaryPoolFromEnv();
+    configureNovelsPoolFromEnv();
     let isPg = usePg && !!pgPool;
     if (isPg && pgPool) {
       try {
@@ -613,10 +623,16 @@ router.get("/healthz", async (_req, res) => {
   const envKeys = Object.keys(process.env).filter(
     (k) => /DB|DATABASE|NOVEL|PRISMA|GEMINI|VERCEL_ENV/i.test(k)
   );
+  const envInfo = {
+    dbLen: (process.env.DATABASE_URL || "").trim().length,
+    novelsLen: (process.env.NOVELS_DATABASE_URL || "").trim().length,
+    geminiLen: (process.env.GEMINI_API_KEY || "").trim().length
+  };
   res.json({
     status: "ok",
     vercelEnv: process.env.VERCEL_ENV || null,
     envKeys,
+    envInfo,
     ...getDbDiagnostics()
   });
 });
