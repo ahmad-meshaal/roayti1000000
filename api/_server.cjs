@@ -298,15 +298,12 @@ function createPgPool(connectionString, label) {
   const pool = new import_pg.default.Pool({
     connectionString,
     ssl: { rejectUnauthorized: false },
-    connectionTimeoutMillis: 1e4,
-    max: 10
+    connectionTimeoutMillis: 25e3,
+    idleTimeoutMillis: 1e4,
+    max: process.env.VERCEL ? 3 : 10
   });
   pool.on("error", (err) => {
     console.warn(`${label} pool background error handled:`, err?.message || err);
-  });
-  pool.on("connect", (c) => {
-    c.query('SET search_path TO public, "$user"').catch(() => {
-    });
   });
   return pool;
 }
@@ -487,7 +484,6 @@ async function ensureDbReady() {
     }
   };
   if (initPromise) {
-    await syncRoles(usePg && !!pgPool, pgPool, client);
     return initPromise;
   }
   initPromise = (async () => {
@@ -502,16 +498,42 @@ async function ensureDbReady() {
       } catch (connErr) {
         lastPrimaryError = connErr?.message || String(connErr);
         console.warn("Primary PostgreSQL connection failed (" + lastPrimaryError + ").");
-        console.warn("Gracefully shutting down dead PostgreSQL pool and switching to PGlite.");
-        try {
-          pgPool.end().catch(() => {
-          });
-        } catch (_) {
+        if (dbUrl.includes("pooler.supabase.com:5432")) {
+          try {
+            pgPool.end().catch(() => {
+            });
+            const txUrl = dbUrl.replace("pooler.supabase.com:5432", "pooler.supabase.com:6543");
+            const txPool = createPgPool(txUrl, "Primary DB (Pooler 6543)");
+            await txPool.query("SELECT 1");
+            pgPool = txPool;
+            activeDb = (0, import_node_postgres.drizzle)(pgPool, { schema: schema_exports });
+            usePg = true;
+            lastPrimaryError = null;
+            console.log("Primary PostgreSQL recovered via Supabase pooler port 6543.");
+          } catch (txErr) {
+            lastPrimaryError = `${lastPrimaryError} | 6543: ${txErr?.message || txErr}`;
+            try {
+              pgPool?.end().catch(() => {
+              });
+            } catch (_) {
+            }
+            pgPool = null;
+            isPg = false;
+            usePg = false;
+            activeDb = initPGlite();
+          }
+        } else {
+          console.warn("Gracefully shutting down dead PostgreSQL pool and switching to PGlite.");
+          try {
+            pgPool.end().catch(() => {
+            });
+          } catch (_) {
+          }
+          pgPool = null;
+          isPg = false;
+          usePg = false;
+          activeDb = initPGlite();
         }
-        pgPool = null;
-        isPg = false;
-        usePg = false;
-        activeDb = initPGlite();
       }
     }
     let primaryPopulated = false;
