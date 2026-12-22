@@ -121,7 +121,8 @@ if (dbUrl) {
     activeDb = drizzlePg(pgPool, { schema });
     usePg = true;
     console.log("Configured Primary PostgreSQL connection pool (users/social/app data).");
-  } catch (err) {
+  } catch (err: any) {
+    lastPrimaryError = err?.message || String(err);
     console.error("Failed to create Primary PostgreSQL pool, falling back to PGlite:", err);
     activeDb = initPGlite();
     usePg = false;
@@ -147,7 +148,8 @@ if (rawNovelsDbUrl) {
       });
       useSeparateNovelsPg = true;
       console.log("Configured Secondary Novels/Chapters PostgreSQL pool (Prisma Postgres).");
-    } catch (err) {
+    } catch (err: any) {
+      lastNovelsError = err?.message || String(err);
       console.error("Failed to create Secondary Novels PostgreSQL pool, falling back to primary DB:", err);
       activeNovelsDb = null;
       useSeparateNovelsPg = false;
@@ -186,6 +188,21 @@ export function setPrimaryAndNovelsDbForTesting(primaryCustomDb: any, novelsCust
 
 export function isUsingSeparateNovelsDb(): boolean {
   return Boolean(useSeparateNovelsPg && activeNovelsDb);
+}
+
+let lastPrimaryError: string | null = null;
+let lastNovelsError: string | null = null;
+
+export function getDbDiagnostics() {
+  return {
+    hasDbUrl: Boolean(dbUrl),
+    hasNovelsDbUrl: Boolean(rawNovelsDbUrl),
+    novelsUrlScheme: rawNovelsDbUrl ? rawNovelsDbUrl.split("://")[0] : null,
+    usePg,
+    useSeparateNovelsPg,
+    lastPrimaryError,
+    lastNovelsError,
+  };
 }
 
 export async function migrateNovelsAndChaptersFromPrimaryToSecondary(opts?: {
@@ -270,7 +287,8 @@ async function ensureSecondaryNovelsDbReady(isPrimaryPg: boolean, primaryPool: p
     await novelsPgPool.query("SELECT 1");
     console.log("Secondary Novels PostgreSQL connection confirmed healthy.");
   } catch (err: any) {
-    console.warn("Secondary Novels PostgreSQL connection failed (" + (err?.message || err) + "). Falling back to primary DB.");
+    lastNovelsError = err?.message || String(err);
+    console.warn("Secondary Novels PostgreSQL connection failed (" + lastNovelsError + "). Falling back to primary DB.");
     try {
       novelsPgPool.end().catch(() => {});
     } catch (_) {}
@@ -341,7 +359,8 @@ export async function ensureDbReady() {
         await pgPool.query("SELECT 1");
         console.log("Primary PostgreSQL connection confirmed healthy.");
       } catch (connErr: any) {
-        console.warn("Primary PostgreSQL connection failed (" + (connErr?.message || connErr) + ").");
+        lastPrimaryError = connErr?.message || String(connErr);
+        console.warn("Primary PostgreSQL connection failed (" + lastPrimaryError + ").");
         console.warn("Gracefully shutting down dead PostgreSQL pool and switching to PGlite.");
         try {
           pgPool.end().catch(() => {});

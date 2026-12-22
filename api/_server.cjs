@@ -204,9 +204,415 @@ var import_express17 = require("express");
 
 // api-server/src/routes/health.ts
 var import_express = require("express");
+
+// lib/lib/db/src/index.ts
+var import_pglite = require("@electric-sql/pglite");
+var import_pglite2 = require("drizzle-orm/pglite");
+var import_node_postgres = require("drizzle-orm/node-postgres");
+var import_pg = __toESM(require("pg"), 1);
+init_schema();
+var import_path = __toESM(require("path"), 1);
+var import_fs = __toESM(require("fs"), 1);
+var import_url = require("url");
+init_schema();
+var import_meta = {};
+process.on("unhandledRejection", (reason) => {
+  console.warn("Unhandled rejection absorbed:", reason);
+});
+process.on("uncaughtException", (err) => {
+  console.warn("Uncaught exception absorbed:", err);
+});
+var client = null;
+var pgPool = null;
+var activeDb = null;
+var usePg = false;
+var novelsPgPool = null;
+var activeNovelsDb = null;
+var useSeparateNovelsPg = false;
+var dbUrl = (process.env.DATABASE_URL || "").trim();
+var rawNovelsDbUrl = (process.env.NOVELS_DATABASE_URL || process.env.PRISMA_DATABASE_URL || process.env.NOVELS_PRISMA_DATABASE_URL || "").trim();
+var NOVELS_ONLY_DDL = `
+CREATE TABLE IF NOT EXISTS public.novels (
+    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+    author_uid text NOT NULL,
+    author_name text DEFAULT ''::text,
+    author_photo text DEFAULT ''::text,
+    title text NOT NULL,
+    genre text DEFAULT 'drama'::text,
+    summary text DEFAULT ''::text,
+    cover_image text DEFAULT ''::text,
+    status text DEFAULT 'draft'::text,
+    likes_count integer DEFAULT 0,
+    views_count integer DEFAULT 0,
+    shares_count integer DEFAULT 0,
+    language text DEFAULT 'ar'::text,
+    violence_level text DEFAULT 'none'::text,
+    moral_tone text DEFAULT 'neutral'::text,
+    font_family text DEFAULT 'var(--font-serif)'::text,
+    font_size text DEFAULT '1.125rem'::text,
+    text_align text DEFAULT 'right'::text,
+    line_height text DEFAULT '1.75'::text,
+    previous_part_id text,
+    terabox_link text DEFAULT ''::text,
+    created_at timestamp without time zone DEFAULT now(),
+    updated_at timestamp without time zone DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.chapters (
+    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+    novel_id text NOT NULL,
+    title text NOT NULL,
+    content text DEFAULT ''::text,
+    description text DEFAULT ''::text,
+    "order" integer DEFAULT 0,
+    created_at timestamp without time zone DEFAULT now(),
+    updated_at timestamp without time zone DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_novels_author_uid ON public.novels (author_uid);
+CREATE INDEX IF NOT EXISTS idx_novels_status_updated ON public.novels (status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chapters_novel_id_order ON public.chapters (novel_id, "order");
+`;
+function initPGlite() {
+  if (!client) {
+    const candidateDirs = process.env.VERCEL ? ["/tmp/database.pglite"] : [import_path.default.join(process.cwd(), "database.pglite"), "/tmp/database.pglite"];
+    for (const dbPath of candidateDirs) {
+      try {
+        import_fs.default.mkdirSync(dbPath, { recursive: true });
+        import_fs.default.accessSync(dbPath, import_fs.default.constants.W_OK);
+        client = new import_pglite.PGlite(dbPath);
+        console.log(`PGlite initialized successfully on-disk at ${dbPath}.`);
+        break;
+      } catch (err) {
+        console.warn(`Cannot use PGlite disk path ${dbPath}, trying next fallback:`, err);
+      }
+    }
+    if (!client) {
+      console.warn("Falling back to in-memory PGlite.");
+      client = new import_pglite.PGlite();
+    }
+  }
+  return (0, import_pglite2.drizzle)(client, { schema: schema_exports });
+}
+function createPgPool(connectionString, label) {
+  const pool = new import_pg.default.Pool({
+    connectionString,
+    ssl: { rejectUnauthorized: false },
+    connectionTimeoutMillis: 1e4,
+    max: 10
+  });
+  pool.on("error", (err) => {
+    console.warn(`${label} pool background error handled:`, err?.message || err);
+  });
+  pool.on("connect", (c) => {
+    c.query('SET search_path TO public, "$user"').catch(() => {
+    });
+  });
+  return pool;
+}
+if (dbUrl) {
+  try {
+    pgPool = createPgPool(dbUrl, "Primary DB");
+    activeDb = (0, import_node_postgres.drizzle)(pgPool, { schema: schema_exports });
+    usePg = true;
+    console.log("Configured Primary PostgreSQL connection pool (users/social/app data).");
+  } catch (err) {
+    lastPrimaryError = err?.message || String(err);
+    console.error("Failed to create Primary PostgreSQL pool, falling back to PGlite:", err);
+    activeDb = initPGlite();
+    usePg = false;
+  }
+} else {
+  activeDb = initPGlite();
+  usePg = false;
+}
+if (rawNovelsDbUrl) {
+  if (rawNovelsDbUrl.startsWith("prisma+postgres://")) {
+    console.warn(
+      "[DualDB] NOVELS_DATABASE_URL uses prisma+postgres:// Accelerate URL. Please provide the Direct TCP postgres:// connection string from Prisma Console so pg/Drizzle can connect directly."
+    );
+  } else {
+    try {
+      novelsPgPool = createPgPool(rawNovelsDbUrl, "Novels Prisma DB");
+      activeNovelsDb = (0, import_node_postgres.drizzle)(novelsPgPool, {
+        schema: {
+          novelsTable,
+          chaptersTable
+        }
+      });
+      useSeparateNovelsPg = true;
+      console.log("Configured Secondary Novels/Chapters PostgreSQL pool (Prisma Postgres).");
+    } catch (err) {
+      lastNovelsError = err?.message || String(err);
+      console.error("Failed to create Secondary Novels PostgreSQL pool, falling back to primary DB:", err);
+      activeNovelsDb = null;
+      useSeparateNovelsPg = false;
+    }
+  }
+}
+var db = new Proxy({}, {
+  get(_target, prop) {
+    const current = activeDb || initPGlite();
+    const val = current[prop];
+    return typeof val === "function" ? val.bind(current) : val;
+  }
+});
+var novelsDb = new Proxy({}, {
+  get(_target, prop) {
+    const current = useSeparateNovelsPg && activeNovelsDb ? activeNovelsDb : activeDb || initPGlite();
+    const val = current[prop];
+    return typeof val === "function" ? val.bind(current) : val;
+  }
+});
+var lastPrimaryError = null;
+var lastNovelsError = null;
+function getDbDiagnostics() {
+  return {
+    hasDbUrl: Boolean(dbUrl),
+    hasNovelsDbUrl: Boolean(rawNovelsDbUrl),
+    novelsUrlScheme: rawNovelsDbUrl ? rawNovelsDbUrl.split("://")[0] : null,
+    usePg,
+    useSeparateNovelsPg,
+    lastPrimaryError,
+    lastNovelsError
+  };
+}
+async function migrateNovelsAndChaptersFromPrimaryToSecondary(opts) {
+  if (!useSeparateNovelsPg || !activeNovelsDb || !novelsPgPool) {
+    throw new Error("Secondary Novels database (NOVELS_DATABASE_URL) is not connected.");
+  }
+  await novelsPgPool.query(NOVELS_ONLY_DDL);
+  const primary = activeDb || initPGlite();
+  const sourceNovels = await primary.select().from(novelsTable).catch(() => []);
+  const sourceChapters = await primary.select().from(chaptersTable).catch(() => []);
+  let migratedNovels = 0;
+  for (const novel of sourceNovels) {
+    const res = await activeNovelsDb.insert(novelsTable).values(novel).onConflictDoNothing({ target: novelsTable.id }).returning({ id: novelsTable.id });
+    if (res.length > 0) migratedNovels++;
+  }
+  let migratedChapters = 0;
+  const CHUNK_SIZE = 50;
+  for (let i = 0; i < sourceChapters.length; i += CHUNK_SIZE) {
+    const chunk = sourceChapters.slice(i, i + CHUNK_SIZE);
+    const res = await activeNovelsDb.insert(chaptersTable).values(chunk).onConflictDoNothing({ target: chaptersTable.id }).returning({ id: chaptersTable.id });
+    migratedChapters += res.length;
+  }
+  const secNovelsRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.novels");
+  const secChaptersRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.chapters");
+  const secondaryNovelsCount = Number(secNovelsRes.rows?.[0]?.count || 0);
+  const secondaryChaptersCount = Number(secChaptersRes.rows?.[0]?.count || 0);
+  let removedFromPrimary = false;
+  if (opts?.removeFromPrimaryAfterVerify && secondaryNovelsCount >= sourceNovels.length && secondaryChaptersCount >= sourceChapters.length) {
+    await primary.delete(chaptersTable);
+    await primary.delete(novelsTable);
+    removedFromPrimary = true;
+  }
+  return {
+    migratedNovels,
+    migratedChapters,
+    primaryNovelsCount: sourceNovels.length,
+    primaryChaptersCount: sourceChapters.length,
+    secondaryNovelsCount,
+    secondaryChaptersCount,
+    removedFromPrimary
+  };
+}
+var initPromise = null;
+async function ensureSecondaryNovelsDbReady(isPrimaryPg, primaryPool, pgliteClient) {
+  if (!useSeparateNovelsPg || !novelsPgPool || !activeNovelsDb) return;
+  try {
+    console.log("Testing Secondary Novels PostgreSQL connection (Prisma Postgres)...");
+    await novelsPgPool.query("SELECT 1");
+    console.log("Secondary Novels PostgreSQL connection confirmed healthy.");
+  } catch (err) {
+    lastNovelsError = err?.message || String(err);
+    console.warn("Secondary Novels PostgreSQL connection failed (" + lastNovelsError + "). Falling back to primary DB.");
+    try {
+      novelsPgPool.end().catch(() => {
+      });
+    } catch (_) {
+    }
+    novelsPgPool = null;
+    activeNovelsDb = null;
+    useSeparateNovelsPg = false;
+    return;
+  }
+  try {
+    await novelsPgPool.query(NOVELS_ONLY_DDL);
+    const secNovelsCountRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.novels");
+    const secChaptersCountRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.chapters");
+    const secNovelsCount = Number(secNovelsCountRes.rows?.[0]?.count || 0);
+    const secChaptersCount = Number(secChaptersCountRes.rows?.[0]?.count || 0);
+    if (secNovelsCount === 0 || secChaptersCount === 0) {
+      let primaryHasNovels = false;
+      try {
+        const pq = isPrimaryPg && primaryPool ? await primaryPool.query("SELECT COUNT(*)::int AS count FROM public.novels") : pgliteClient ? await pgliteClient.query("SELECT COUNT(*)::int AS count FROM novels") : null;
+        primaryHasNovels = Number(pq?.rows?.[0]?.count || 0) > 0;
+      } catch (_) {
+      }
+      if (primaryHasNovels) {
+        const result = await migrateNovelsAndChaptersFromPrimaryToSecondary({ removeFromPrimaryAfterVerify: false });
+        console.log(
+          `[DualDB] Auto-migrated novels & chapters from Primary DB -> Prisma DB: +${result.migratedNovels} novels, +${result.migratedChapters} chapters (total in Prisma DB: ${result.secondaryNovelsCount} novels, ${result.secondaryChaptersCount} chapters).`
+        );
+      }
+    } else {
+      console.log(`Secondary Novels DB ready (${secNovelsCount} novels, ${secChaptersCount} chapters).`);
+    }
+  } catch (err) {
+    console.error("[DualDB] Error initializing secondary Novels PostgreSQL schema/migration:", err);
+  }
+}
+async function ensureDbReady() {
+  const syncRoles = async (pgMode, pool, pgliteClient) => {
+    try {
+      const demoteOthersSql = "UPDATE users SET role = 'user' WHERE email NOT ILIKE '%ahmad.meshaal.2040%' AND email NOT ILIKE '%ahnad.meshaal.2040%';";
+      const updateAdminSql = "UPDATE users SET role = 'admin' WHERE email ILIKE '%ahmad.meshaal.2040%' OR email ILIKE '%ahnad.meshaal.2040%';";
+      if (pgMode && pool) {
+        await pool.query(demoteOthersSql);
+        await pool.query(updateAdminSql);
+      } else if (pgliteClient) {
+        await pgliteClient.exec(demoteOthersSql);
+        await pgliteClient.exec(updateAdminSql);
+      }
+    } catch (_) {
+    }
+  };
+  if (initPromise) {
+    await syncRoles(usePg && !!pgPool, pgPool, client);
+    return initPromise;
+  }
+  initPromise = (async () => {
+    let isPg = usePg && !!pgPool;
+    if (isPg && pgPool) {
+      try {
+        console.log("Testing Primary PostgreSQL connection...");
+        await pgPool.query("SELECT 1");
+        console.log("Primary PostgreSQL connection confirmed healthy.");
+      } catch (connErr) {
+        lastPrimaryError = connErr?.message || String(connErr);
+        console.warn("Primary PostgreSQL connection failed (" + lastPrimaryError + ").");
+        console.warn("Gracefully shutting down dead PostgreSQL pool and switching to PGlite.");
+        try {
+          pgPool.end().catch(() => {
+          });
+        } catch (_) {
+        }
+        pgPool = null;
+        isPg = false;
+        usePg = false;
+        activeDb = initPGlite();
+      }
+    }
+    let primaryPopulated = false;
+    try {
+      const q = isPg && pgPool ? await pgPool.query("SELECT COUNT(*)::int as count FROM users") : client ? await client.query("SELECT COUNT(*)::int as count FROM users") : null;
+      if (q && q.rows && q.rows[0] && q.rows[0].count > 0) {
+        console.log(`Primary database is already populated with ${q.rows[0].count} users. Skipping seed.`);
+        primaryPopulated = true;
+      }
+    } catch (_) {
+    }
+    if (!primaryPopulated) {
+      const currentDir = typeof __dirname !== "undefined" ? __dirname : import_meta.url ? import_path.default.dirname((0, import_url.fileURLToPath)(import_meta.url)) : process.cwd();
+      const getSqlFilePath = (filename) => {
+        const candidates = [
+          import_path.default.join(process.cwd(), filename),
+          import_path.default.join(process.cwd(), "dist", filename),
+          import_path.default.join(currentDir, filename),
+          import_path.default.join(currentDir, "..", filename),
+          import_path.default.join(currentDir, "..", "..", "..", "..", filename)
+        ];
+        for (const p of candidates) {
+          if (p && import_fs.default.existsSync(p)) return p;
+        }
+        return null;
+      };
+      const fullSqlPath = getSqlFilePath("roayti-FULL-DATABASE.sql");
+      if (fullSqlPath) {
+        console.log(`Creating primary database tables from ${fullSqlPath}...`);
+        const fullSql = import_fs.default.readFileSync(fullSqlPath, "utf8");
+        const cleanedSql = fullSql.split("\n").filter((line) => !line.trim().startsWith("\\")).join("\n");
+        if (isPg && pgPool) {
+          try {
+            await pgPool.query(cleanedSql);
+            console.log("Primary PostgreSQL schema created successfully.");
+          } catch (err) {
+            console.error("Error running DDL on Primary PostgreSQL:", err);
+          }
+        } else if (client) {
+          const createTableRegex = /CREATE TABLE public\.[^;]+;/gs;
+          const createTables = cleanedSql.match(createTableRegex) || [];
+          for (const ddl of createTables) {
+            try {
+              await client.exec(ddl);
+            } catch (err) {
+              console.error("Error creating table in PGlite:", err);
+            }
+          }
+          console.log("PGlite schema created successfully.");
+        }
+      }
+      const cleanSqlPath = getSqlFilePath("clean_inserts_perfect.sql");
+      if (cleanSqlPath) {
+        console.log(`Loading seed data from ${cleanSqlPath}...`);
+        const cleanSql = import_fs.default.readFileSync(cleanSqlPath, "utf8");
+        const statements = cleanSql.split("-- STATEMENT_END --");
+        let successCount = 0;
+        let errorCount = 0;
+        for (let i = 0; i < statements.length; i++) {
+          const stmt = statements[i].trim();
+          if (!stmt) continue;
+          const isNovelOrChapterInsert = stmt.startsWith("INSERT INTO public.novels") || stmt.startsWith("INSERT INTO public.chapters");
+          try {
+            if (isNovelOrChapterInsert && useSeparateNovelsPg && novelsPgPool) {
+              await novelsPgPool.query(NOVELS_ONLY_DDL);
+              await novelsPgPool.query(stmt);
+            } else if (isPg && pgPool) {
+              await pgPool.query(stmt);
+            } else if (client) {
+              await client.exec(stmt);
+            }
+            successCount++;
+          } catch (err) {
+            errorCount++;
+          }
+          if (i % 20 === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+        }
+        console.log(`Database populated successfully! Success: ${successCount}, Errors: ${errorCount}`);
+      }
+    }
+    await syncRoles(isPg, pgPool, client);
+    const VIEWS_LOG_DDL = `
+      CREATE TABLE IF NOT EXISTS public.novel_views_log (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        novel_id text NOT NULL,
+        viewed_at timestamp without time zone DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_novel_views_log_period ON public.novel_views_log (viewed_at DESC, novel_id);
+    `;
+    try {
+      if (isPg && pgPool) {
+        await pgPool.query(VIEWS_LOG_DDL);
+      } else if (client) {
+        await client.exec(VIEWS_LOG_DDL);
+      }
+    } catch (_) {
+    }
+    await ensureSecondaryNovelsDbReady(isPg, pgPool, client);
+  })();
+  return initPromise;
+}
+ensureDbReady().catch(console.error);
+
+// api-server/src/routes/health.ts
 var router = (0, import_express.Router)();
-router.get("/healthz", (_req, res) => {
-  res.json({ status: "ok" });
+router.get("/healthz", async (_req, res) => {
+  await ensureDbReady().catch(() => {
+  });
+  res.json({ status: "ok", ...getDbDiagnostics() });
 });
 var health_default = router;
 
@@ -1206,393 +1612,6 @@ var upload_default = router4;
 var import_crypto2 = __toESM(require("crypto"), 1);
 var import_fs2 = __toESM(require("fs"), 1);
 var import_path2 = __toESM(require("path"), 1);
-
-// lib/lib/db/src/index.ts
-var import_pglite = require("@electric-sql/pglite");
-var import_pglite2 = require("drizzle-orm/pglite");
-var import_node_postgres = require("drizzle-orm/node-postgres");
-var import_pg = __toESM(require("pg"), 1);
-init_schema();
-var import_path = __toESM(require("path"), 1);
-var import_fs = __toESM(require("fs"), 1);
-var import_url = require("url");
-init_schema();
-var import_meta = {};
-process.on("unhandledRejection", (reason) => {
-  console.warn("Unhandled rejection absorbed:", reason);
-});
-process.on("uncaughtException", (err) => {
-  console.warn("Uncaught exception absorbed:", err);
-});
-var client = null;
-var pgPool = null;
-var activeDb = null;
-var usePg = false;
-var novelsPgPool = null;
-var activeNovelsDb = null;
-var useSeparateNovelsPg = false;
-var dbUrl = (process.env.DATABASE_URL || "").trim();
-var rawNovelsDbUrl = (process.env.NOVELS_DATABASE_URL || process.env.PRISMA_DATABASE_URL || process.env.NOVELS_PRISMA_DATABASE_URL || "").trim();
-var NOVELS_ONLY_DDL = `
-CREATE TABLE IF NOT EXISTS public.novels (
-    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
-    author_uid text NOT NULL,
-    author_name text DEFAULT ''::text,
-    author_photo text DEFAULT ''::text,
-    title text NOT NULL,
-    genre text DEFAULT 'drama'::text,
-    summary text DEFAULT ''::text,
-    cover_image text DEFAULT ''::text,
-    status text DEFAULT 'draft'::text,
-    likes_count integer DEFAULT 0,
-    views_count integer DEFAULT 0,
-    shares_count integer DEFAULT 0,
-    language text DEFAULT 'ar'::text,
-    violence_level text DEFAULT 'none'::text,
-    moral_tone text DEFAULT 'neutral'::text,
-    font_family text DEFAULT 'var(--font-serif)'::text,
-    font_size text DEFAULT '1.125rem'::text,
-    text_align text DEFAULT 'right'::text,
-    line_height text DEFAULT '1.75'::text,
-    previous_part_id text,
-    terabox_link text DEFAULT ''::text,
-    created_at timestamp without time zone DEFAULT now(),
-    updated_at timestamp without time zone DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS public.chapters (
-    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
-    novel_id text NOT NULL,
-    title text NOT NULL,
-    content text DEFAULT ''::text,
-    description text DEFAULT ''::text,
-    "order" integer DEFAULT 0,
-    created_at timestamp without time zone DEFAULT now(),
-    updated_at timestamp without time zone DEFAULT now()
-);
-
-CREATE INDEX IF NOT EXISTS idx_novels_author_uid ON public.novels (author_uid);
-CREATE INDEX IF NOT EXISTS idx_novels_status_updated ON public.novels (status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_chapters_novel_id_order ON public.chapters (novel_id, "order");
-`;
-function initPGlite() {
-  if (!client) {
-    const candidateDirs = process.env.VERCEL ? ["/tmp/database.pglite"] : [import_path.default.join(process.cwd(), "database.pglite"), "/tmp/database.pglite"];
-    for (const dbPath of candidateDirs) {
-      try {
-        import_fs.default.mkdirSync(dbPath, { recursive: true });
-        import_fs.default.accessSync(dbPath, import_fs.default.constants.W_OK);
-        client = new import_pglite.PGlite(dbPath);
-        console.log(`PGlite initialized successfully on-disk at ${dbPath}.`);
-        break;
-      } catch (err) {
-        console.warn(`Cannot use PGlite disk path ${dbPath}, trying next fallback:`, err);
-      }
-    }
-    if (!client) {
-      console.warn("Falling back to in-memory PGlite.");
-      client = new import_pglite.PGlite();
-    }
-  }
-  return (0, import_pglite2.drizzle)(client, { schema: schema_exports });
-}
-function createPgPool(connectionString, label) {
-  const pool = new import_pg.default.Pool({
-    connectionString,
-    ssl: { rejectUnauthorized: false },
-    connectionTimeoutMillis: 1e4,
-    max: 10
-  });
-  pool.on("error", (err) => {
-    console.warn(`${label} pool background error handled:`, err?.message || err);
-  });
-  pool.on("connect", (c) => {
-    c.query('SET search_path TO public, "$user"').catch(() => {
-    });
-  });
-  return pool;
-}
-if (dbUrl) {
-  try {
-    pgPool = createPgPool(dbUrl, "Primary DB");
-    activeDb = (0, import_node_postgres.drizzle)(pgPool, { schema: schema_exports });
-    usePg = true;
-    console.log("Configured Primary PostgreSQL connection pool (users/social/app data).");
-  } catch (err) {
-    console.error("Failed to create Primary PostgreSQL pool, falling back to PGlite:", err);
-    activeDb = initPGlite();
-    usePg = false;
-  }
-} else {
-  activeDb = initPGlite();
-  usePg = false;
-}
-if (rawNovelsDbUrl) {
-  if (rawNovelsDbUrl.startsWith("prisma+postgres://")) {
-    console.warn(
-      "[DualDB] NOVELS_DATABASE_URL uses prisma+postgres:// Accelerate URL. Please provide the Direct TCP postgres:// connection string from Prisma Console so pg/Drizzle can connect directly."
-    );
-  } else {
-    try {
-      novelsPgPool = createPgPool(rawNovelsDbUrl, "Novels Prisma DB");
-      activeNovelsDb = (0, import_node_postgres.drizzle)(novelsPgPool, {
-        schema: {
-          novelsTable,
-          chaptersTable
-        }
-      });
-      useSeparateNovelsPg = true;
-      console.log("Configured Secondary Novels/Chapters PostgreSQL pool (Prisma Postgres).");
-    } catch (err) {
-      console.error("Failed to create Secondary Novels PostgreSQL pool, falling back to primary DB:", err);
-      activeNovelsDb = null;
-      useSeparateNovelsPg = false;
-    }
-  }
-}
-var db = new Proxy({}, {
-  get(_target, prop) {
-    const current = activeDb || initPGlite();
-    const val = current[prop];
-    return typeof val === "function" ? val.bind(current) : val;
-  }
-});
-var novelsDb = new Proxy({}, {
-  get(_target, prop) {
-    const current = useSeparateNovelsPg && activeNovelsDb ? activeNovelsDb : activeDb || initPGlite();
-    const val = current[prop];
-    return typeof val === "function" ? val.bind(current) : val;
-  }
-});
-async function migrateNovelsAndChaptersFromPrimaryToSecondary(opts) {
-  if (!useSeparateNovelsPg || !activeNovelsDb || !novelsPgPool) {
-    throw new Error("Secondary Novels database (NOVELS_DATABASE_URL) is not connected.");
-  }
-  await novelsPgPool.query(NOVELS_ONLY_DDL);
-  const primary = activeDb || initPGlite();
-  const sourceNovels = await primary.select().from(novelsTable).catch(() => []);
-  const sourceChapters = await primary.select().from(chaptersTable).catch(() => []);
-  let migratedNovels = 0;
-  for (const novel of sourceNovels) {
-    const res = await activeNovelsDb.insert(novelsTable).values(novel).onConflictDoNothing({ target: novelsTable.id }).returning({ id: novelsTable.id });
-    if (res.length > 0) migratedNovels++;
-  }
-  let migratedChapters = 0;
-  const CHUNK_SIZE = 50;
-  for (let i = 0; i < sourceChapters.length; i += CHUNK_SIZE) {
-    const chunk = sourceChapters.slice(i, i + CHUNK_SIZE);
-    const res = await activeNovelsDb.insert(chaptersTable).values(chunk).onConflictDoNothing({ target: chaptersTable.id }).returning({ id: chaptersTable.id });
-    migratedChapters += res.length;
-  }
-  const secNovelsRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.novels");
-  const secChaptersRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.chapters");
-  const secondaryNovelsCount = Number(secNovelsRes.rows?.[0]?.count || 0);
-  const secondaryChaptersCount = Number(secChaptersRes.rows?.[0]?.count || 0);
-  let removedFromPrimary = false;
-  if (opts?.removeFromPrimaryAfterVerify && secondaryNovelsCount >= sourceNovels.length && secondaryChaptersCount >= sourceChapters.length) {
-    await primary.delete(chaptersTable);
-    await primary.delete(novelsTable);
-    removedFromPrimary = true;
-  }
-  return {
-    migratedNovels,
-    migratedChapters,
-    primaryNovelsCount: sourceNovels.length,
-    primaryChaptersCount: sourceChapters.length,
-    secondaryNovelsCount,
-    secondaryChaptersCount,
-    removedFromPrimary
-  };
-}
-var initPromise = null;
-async function ensureSecondaryNovelsDbReady(isPrimaryPg, primaryPool, pgliteClient) {
-  if (!useSeparateNovelsPg || !novelsPgPool || !activeNovelsDb) return;
-  try {
-    console.log("Testing Secondary Novels PostgreSQL connection (Prisma Postgres)...");
-    await novelsPgPool.query("SELECT 1");
-    console.log("Secondary Novels PostgreSQL connection confirmed healthy.");
-  } catch (err) {
-    console.warn("Secondary Novels PostgreSQL connection failed (" + (err?.message || err) + "). Falling back to primary DB.");
-    try {
-      novelsPgPool.end().catch(() => {
-      });
-    } catch (_) {
-    }
-    novelsPgPool = null;
-    activeNovelsDb = null;
-    useSeparateNovelsPg = false;
-    return;
-  }
-  try {
-    await novelsPgPool.query(NOVELS_ONLY_DDL);
-    const secNovelsCountRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.novels");
-    const secChaptersCountRes = await novelsPgPool.query("SELECT COUNT(*)::int AS count FROM public.chapters");
-    const secNovelsCount = Number(secNovelsCountRes.rows?.[0]?.count || 0);
-    const secChaptersCount = Number(secChaptersCountRes.rows?.[0]?.count || 0);
-    if (secNovelsCount === 0 || secChaptersCount === 0) {
-      let primaryHasNovels = false;
-      try {
-        const pq = isPrimaryPg && primaryPool ? await primaryPool.query("SELECT COUNT(*)::int AS count FROM public.novels") : pgliteClient ? await pgliteClient.query("SELECT COUNT(*)::int AS count FROM novels") : null;
-        primaryHasNovels = Number(pq?.rows?.[0]?.count || 0) > 0;
-      } catch (_) {
-      }
-      if (primaryHasNovels) {
-        const result = await migrateNovelsAndChaptersFromPrimaryToSecondary({ removeFromPrimaryAfterVerify: false });
-        console.log(
-          `[DualDB] Auto-migrated novels & chapters from Primary DB -> Prisma DB: +${result.migratedNovels} novels, +${result.migratedChapters} chapters (total in Prisma DB: ${result.secondaryNovelsCount} novels, ${result.secondaryChaptersCount} chapters).`
-        );
-      }
-    } else {
-      console.log(`Secondary Novels DB ready (${secNovelsCount} novels, ${secChaptersCount} chapters).`);
-    }
-  } catch (err) {
-    console.error("[DualDB] Error initializing secondary Novels PostgreSQL schema/migration:", err);
-  }
-}
-async function ensureDbReady() {
-  const syncRoles = async (pgMode, pool, pgliteClient) => {
-    try {
-      const demoteOthersSql = "UPDATE users SET role = 'user' WHERE email NOT ILIKE '%ahmad.meshaal.2040%' AND email NOT ILIKE '%ahnad.meshaal.2040%';";
-      const updateAdminSql = "UPDATE users SET role = 'admin' WHERE email ILIKE '%ahmad.meshaal.2040%' OR email ILIKE '%ahnad.meshaal.2040%';";
-      if (pgMode && pool) {
-        await pool.query(demoteOthersSql);
-        await pool.query(updateAdminSql);
-      } else if (pgliteClient) {
-        await pgliteClient.exec(demoteOthersSql);
-        await pgliteClient.exec(updateAdminSql);
-      }
-    } catch (_) {
-    }
-  };
-  if (initPromise) {
-    await syncRoles(usePg && !!pgPool, pgPool, client);
-    return initPromise;
-  }
-  initPromise = (async () => {
-    let isPg = usePg && !!pgPool;
-    if (isPg && pgPool) {
-      try {
-        console.log("Testing Primary PostgreSQL connection...");
-        await pgPool.query("SELECT 1");
-        console.log("Primary PostgreSQL connection confirmed healthy.");
-      } catch (connErr) {
-        console.warn("Primary PostgreSQL connection failed (" + (connErr?.message || connErr) + ").");
-        console.warn("Gracefully shutting down dead PostgreSQL pool and switching to PGlite.");
-        try {
-          pgPool.end().catch(() => {
-          });
-        } catch (_) {
-        }
-        pgPool = null;
-        isPg = false;
-        usePg = false;
-        activeDb = initPGlite();
-      }
-    }
-    let primaryPopulated = false;
-    try {
-      const q = isPg && pgPool ? await pgPool.query("SELECT COUNT(*)::int as count FROM users") : client ? await client.query("SELECT COUNT(*)::int as count FROM users") : null;
-      if (q && q.rows && q.rows[0] && q.rows[0].count > 0) {
-        console.log(`Primary database is already populated with ${q.rows[0].count} users. Skipping seed.`);
-        primaryPopulated = true;
-      }
-    } catch (_) {
-    }
-    if (!primaryPopulated) {
-      const currentDir = typeof __dirname !== "undefined" ? __dirname : import_meta.url ? import_path.default.dirname((0, import_url.fileURLToPath)(import_meta.url)) : process.cwd();
-      const getSqlFilePath = (filename) => {
-        const candidates = [
-          import_path.default.join(process.cwd(), filename),
-          import_path.default.join(process.cwd(), "dist", filename),
-          import_path.default.join(currentDir, filename),
-          import_path.default.join(currentDir, "..", filename),
-          import_path.default.join(currentDir, "..", "..", "..", "..", filename)
-        ];
-        for (const p of candidates) {
-          if (p && import_fs.default.existsSync(p)) return p;
-        }
-        return null;
-      };
-      const fullSqlPath = getSqlFilePath("roayti-FULL-DATABASE.sql");
-      if (fullSqlPath) {
-        console.log(`Creating primary database tables from ${fullSqlPath}...`);
-        const fullSql = import_fs.default.readFileSync(fullSqlPath, "utf8");
-        const cleanedSql = fullSql.split("\n").filter((line) => !line.trim().startsWith("\\")).join("\n");
-        if (isPg && pgPool) {
-          try {
-            await pgPool.query(cleanedSql);
-            console.log("Primary PostgreSQL schema created successfully.");
-          } catch (err) {
-            console.error("Error running DDL on Primary PostgreSQL:", err);
-          }
-        } else if (client) {
-          const createTableRegex = /CREATE TABLE public\.[^;]+;/gs;
-          const createTables = cleanedSql.match(createTableRegex) || [];
-          for (const ddl of createTables) {
-            try {
-              await client.exec(ddl);
-            } catch (err) {
-              console.error("Error creating table in PGlite:", err);
-            }
-          }
-          console.log("PGlite schema created successfully.");
-        }
-      }
-      const cleanSqlPath = getSqlFilePath("clean_inserts_perfect.sql");
-      if (cleanSqlPath) {
-        console.log(`Loading seed data from ${cleanSqlPath}...`);
-        const cleanSql = import_fs.default.readFileSync(cleanSqlPath, "utf8");
-        const statements = cleanSql.split("-- STATEMENT_END --");
-        let successCount = 0;
-        let errorCount = 0;
-        for (let i = 0; i < statements.length; i++) {
-          const stmt = statements[i].trim();
-          if (!stmt) continue;
-          const isNovelOrChapterInsert = stmt.startsWith("INSERT INTO public.novels") || stmt.startsWith("INSERT INTO public.chapters");
-          try {
-            if (isNovelOrChapterInsert && useSeparateNovelsPg && novelsPgPool) {
-              await novelsPgPool.query(NOVELS_ONLY_DDL);
-              await novelsPgPool.query(stmt);
-            } else if (isPg && pgPool) {
-              await pgPool.query(stmt);
-            } else if (client) {
-              await client.exec(stmt);
-            }
-            successCount++;
-          } catch (err) {
-            errorCount++;
-          }
-          if (i % 20 === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 5));
-          }
-        }
-        console.log(`Database populated successfully! Success: ${successCount}, Errors: ${errorCount}`);
-      }
-    }
-    await syncRoles(isPg, pgPool, client);
-    const VIEWS_LOG_DDL = `
-      CREATE TABLE IF NOT EXISTS public.novel_views_log (
-        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
-        novel_id text NOT NULL,
-        viewed_at timestamp without time zone DEFAULT now()
-      );
-      CREATE INDEX IF NOT EXISTS idx_novel_views_log_period ON public.novel_views_log (viewed_at DESC, novel_id);
-    `;
-    try {
-      if (isPg && pgPool) {
-        await pgPool.query(VIEWS_LOG_DDL);
-      } else if (client) {
-        await client.exec(VIEWS_LOG_DDL);
-      }
-    } catch (_) {
-    }
-    await ensureSecondaryNovelsDbReady(isPg, pgPool, client);
-  })();
-  return initPromise;
-}
-ensureDbReady().catch(console.error);
-
-// api-server/src/lib/imageModeration.ts
 init_schema();
 var import_drizzle_orm = require("drizzle-orm");
 var BLACK_REPLACEMENT_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAIklEQVR4nO3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAA8G4wQAABiwCo9wAAAABJRU5ErkJggg==";
