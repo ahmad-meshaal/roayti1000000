@@ -24,6 +24,85 @@ const COVER_LAW_SYSTEM = `STRICT ISLAMIC & PLATFORM VISUAL RULES (MUST OBEY WITH
    - Nature, mountains, oceans, deserts, skies, stars, moons, fire, rain, trees, plants, flowers, architecture, palaces, mosques, cities, ruins, streets, cars, ships, swords, crowns, books, lanterns, fantasy non-living glow/magic sparks without occult symbols — ALL ALLOWED and completely normal in ANY requested art style.`;
 
 /**
+ * Converts negative phrases into positive deserted/inanimate terms so diffusion
+ * models (FLUX.1-schnell) don't accidentally fixate on negated nouns like "no humans".
+ */
+function stripDiffusionNegations(prompt: string): string {
+  return (prompt || "")
+    .replace(
+      /\b(?:no|zero|without|never|free of|empty of|avoid|uninhabited of|completely uninhabited of)\s+(?:any\s+)?(?:humans?|people|persons?|men|women|boys?|girls?|child(?:ren)?|faces?|eyes?|hands?|bodies?|silhouettes?|figures?|animals?|birds?|fish|creatures?|dragons?|monsters?|statues?|idols?|cross(?:es)?|symbols?|text|letters?|watermarks?)\b/gi,
+      ""
+    )
+    .replace(/\b(?:nobody|uninhabited)\b/gi, "deserted")
+    .replace(/,\s*,+/g, ",")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[,\s]+|[,\s]+$/g, "")
+    .trim();
+}
+
+async function fetchFluxSchnellRealImage(prompt: string): Promise<{ mimeType: string; data: string } | null> {
+  const cleanPrompt = stripDiffusionNegations(prompt).slice(0, 650);
+  const endpoints = [
+    "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api",
+    "https://evalstate-flux1-schnell.hf.space/gradio_api",
+  ];
+
+  for (const base of endpoints) {
+    try {
+      const submitCtrl = new AbortController();
+      const submitTimer = setTimeout(() => submitCtrl.abort(), 12000);
+      const submitResp = await fetch(`${base}/call/infer`, {
+        method: "POST",
+        signal: submitCtrl.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          data: [cleanPrompt, 0, true, 768, 1024, 4],
+        }),
+      });
+      clearTimeout(submitTimer);
+      if (!submitResp.ok) continue;
+
+      const submitData = (await submitResp.json()) as { event_id?: string };
+      if (!submitData?.event_id) continue;
+
+      const sseCtrl = new AbortController();
+      const sseTimer = setTimeout(() => sseCtrl.abort(), 32000);
+      const sseResp = await fetch(`${base}/call/infer/${encodeURIComponent(submitData.event_id)}`, {
+        signal: sseCtrl.signal,
+      });
+      const sseText = await sseResp.text();
+      clearTimeout(sseTimer);
+
+      const dataLine = sseText.split("\n").find((line) => line.startsWith("data: "));
+      if (!dataLine || sseText.includes("event: error")) continue;
+
+      const payload = JSON.parse(dataLine.slice(6));
+      const imgUrl = payload?.[0]?.url as string | undefined;
+      if (!imgUrl) continue;
+
+      const imgCtrl = new AbortController();
+      const imgTimer = setTimeout(() => imgCtrl.abort(), 15000);
+      const imgResp = await fetch(imgUrl, { signal: imgCtrl.signal });
+      clearTimeout(imgTimer);
+      if (!imgResp.ok) continue;
+
+      const ct = (imgResp.headers.get("content-type") || "image/webp").toLowerCase();
+      if (!ct.startsWith("image/")) continue;
+      const buf = Buffer.from(await imgResp.arrayBuffer());
+      if (buf.length < 3000) continue;
+
+      return {
+        mimeType: ct.split(";")[0].trim() || "image/webp",
+        data: buf.toString("base64"),
+      };
+    } catch {
+      // try next Space
+    }
+  }
+  return null;
+}
+
+/**
  * Route 2 (مسار الصور وتوليد ورفع الأغلفة — صنع مباشر بالذكاء الاصطناعي فقط دون جلب أي صورة من الويب):
  * - POST /gemini/images/verify
  * - POST /gemini/images/generate-cover (alias: /gemini/generate-cover)
@@ -124,18 +203,23 @@ Instructions:
 2. If FORBIDDEN -> respond with JSON ONLY:
 {"allowed": false, "reasonAr": "⛔ السبب بالعربية بوضوح"}
 3. If ALLOWED -> Remember EVERYTHING else (trees, palaces, storms, cars, swords, fire, stars, cities, abstract effects, ANY requested art style like oil painting, anime-style scenery, dark noir, realistic photo-like landscape, 3D render, etc.) is completely ALLOWED!
-Understand EVERY detail of what the user asked for AND their exact desired art style (نمط الصنع). Craft a rich, detailed vertical 3:4 portrait book-cover prompt ("geminiImagePrompt") that instructs the AI image generator to paint/create a breathtaking cover matching the user's exact words, mood, colors, and style, with the exact book title "${cleanTitle}" written artistically and clearly on the cover, strictly containing ZERO humans and ZERO animals and ZERO shirk/haram elements.
+Understand EVERY detail of what the user asked for AND their exact desired art style (نمط الصنع). Craft two vertical 3:4 portrait book-cover prompts in clear descriptive English:
+- "geminiImagePrompt": Rich detailed vertical 3:4 cover prompt displaying the exact book title "${cleanTitle}" cleanly and artistically, matching the user's exact words, mood, colors, and art style, strictly containing ZERO humans/animals/shirk/haram.
+- "backgroundScenePrompt": Positive visual scene prompt describing ONLY the deserted scenery, objects, lighting, colors, textures, and exact requested art style ("oil painting", "cinematic realistic", "3D render", etc.) with clean darker upper area for title typography, ZERO text/words/letters, and purely inanimate deserted objects/landscapes (do NOT mention words like people/animals).
 
 Respond with valid JSON ONLY:
-{"allowed": true, "detectedStyle": "...", "geminiImagePrompt": "..."}`;
+{"allowed": true, "detectedStyle": "...", "geminiImagePrompt": "...", "backgroundScenePrompt": "..."}`;
 
     let geminiImagePrompt = "";
+    let backgroundScenePrompt = "";
+    let artDirectorVerified = false;
     try {
       const reviewResp = await runTextWithModelDiscovery(
         activeKey,
         [{ role: "user", parts: [{ text: reviewPrompt }] }],
         { generationConfig: { temperature: 0.3, maxOutputTokens: 1024 } }
       );
+      artDirectorVerified = true;
       const parsed = parseJsonLoose(reviewResp.text || "");
       if (parsed && parsed.allowed === false) {
         return res.status(400).json({
@@ -148,24 +232,29 @@ Respond with valid JSON ONLY:
       if (parsed && typeof parsed.geminiImagePrompt === "string") {
         geminiImagePrompt = parsed.geminiImagePrompt.trim();
       }
+      if (parsed && typeof parsed.backgroundScenePrompt === "string") {
+        backgroundScenePrompt = stripDiffusionNegations(parsed.backgroundScenePrompt.trim());
+      }
     } catch (reviewErr: any) {
       const msg = (reviewErr?.message || "").toLowerCase();
       if (msg.includes("api_key_invalid") || msg.includes("api key not valid")) {
         const formatted = formatGeminiError(reviewErr?.message || "", "image");
         return res.status(formatted.status).json({ error: formatted.error });
       }
-      // If text model also hit limit, continue to image model or report quota cleanly below
+      // If text model hit quota or rate limit, only proceed to native Google image attempt below
     }
 
     if (!geminiImagePrompt) {
       geminiImagePrompt = `Professional bespoke vertical 3:4 book cover artwork directly matching the style, mood, colors, and scene described in: "${cleanDesc}". Display the exact book title "${cleanTitle}" cleanly and artistically. Completely uninhabited of humans and animals (zero people, zero faces, zero animals, zero birds), zero shirk, zero haram elements.`;
     }
+    if (!backgroundScenePrompt) {
+      backgroundScenePrompt = `Atmospheric vertical 3:4 literary book cover still-life illustration, deserted landscape and architectural elements inspired by "${cleanDesc}", dramatic lighting, clean darker upper sky for typography, completely deserted unoccupied inanimate scenery`;
+    }
 
-    // Check which Google image models exist on this key (discovered + active Google image models)
+    // Check which Google image models exist on this key (keep list tight for fast serverless turnaround)
     const imageModelsToTry = Array.from(
       new Set([
-        ...discovered.imageContentModels,
-        "gemini-3.1-flash-image-preview",
+        ...discovered.imageContentModels.slice(0, 2),
         "gemini-2.5-flash-image",
       ])
     );
@@ -178,15 +267,12 @@ Respond with valid JSON ONLY:
       let quotaMessage = "";
 
       for (const imgModel of imageModelsToTry) {
-        // Skip models not in discovered list if we already have discovered image models for this key
         if (discovered.imageContentModels.length > 0 && !discovered.imageContentModels.includes(imgModel)) {
           continue;
         }
         const configAttempts: Record<string, unknown>[] = [
           { responseModalities: ["IMAGE", "TEXT"], imageConfig: { aspectRatio: "3:4" } },
           { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "3:4" } },
-          { responseModalities: ["IMAGE", "TEXT"] },
-          { responseModalities: ["IMAGE"] },
         ];
         for (const genCfg of configAttempts) {
           try {
@@ -219,7 +305,7 @@ Respond with valid JSON ONLY:
         }
       }
 
-      for (const imagenModel of discovered.imagenModels) {
+      for (const imagenModel of discovered.imagenModels.slice(0, 1)) {
         try {
           const img = await callImagenPredictREST(activeKey, imagenModel, promptToUse, "3:4");
           if (img) return { ...img, modelUsed: imagenModel };
@@ -287,24 +373,82 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
       }
     };
 
-    // STRICTLY Direct Google AI Image Generation ONLY — ZERO web/Pollinations/HF fallbacks!
-    const googleGenerated = await tryGenerateDirectlyWithGoogleAI(geminiImagePrompt);
-    const check = await verifyGeneratedCoverSafe(googleGenerated.mimeType, googleGenerated.data);
-    if (check.safe) {
-      return res.json({
-        imageDataUrl: `data:${googleGenerated.mimeType};base64,${googleGenerated.data}`,
-        needsTitleOverlay: false,
-        trimBottomWatermark: false,
-        promptUsed: geminiImagePrompt,
-        modelUsed: googleGenerated.modelUsed,
-        route: "images",
+    // 3A. Try Google's own native image generation FIRST (for Tier-1 / billed keys)
+    let googleImgErr: any = null;
+    try {
+      const googleGenerated = await tryGenerateDirectlyWithGoogleAI(geminiImagePrompt);
+      const check = await verifyGeneratedCoverSafe(googleGenerated.mimeType, googleGenerated.data);
+      if (check.safe) {
+        return res.json({
+          imageDataUrl: `data:${googleGenerated.mimeType};base64,${googleGenerated.data}`,
+          needsTitleOverlay: false,
+          trimBottomWatermark: false,
+          promptUsed: geminiImagePrompt,
+          modelUsed: googleGenerated.modelUsed,
+          route: "images",
+        });
+      }
+      return res.status(400).json({
+        error: `⛔ تم حظر الصورة المصنوعة لأنها خالفت القوانين (${check.reason || "تحتوي على ذوات أرواح: إنسان أو حيوان، أو شرك/مخالفة شرعية"}). أعد وصف المشهد بدون إنس أو حيوان أو مخالفات.`,
+        rejected: true,
       });
+    } catch (err: any) {
+      googleImgErr = err;
     }
 
-    return res.status(400).json({
-      error: `⛔ تم حظر الصورة المصنوعة لأنها خالفت القوانين (${check.reason || "تحتوي على ذوات أرواح: إنسان أو حيوان، أو شرك/مخالفة شرعية"}). أعد وصف المشهد بدون إنس أو حيوان أو مخالفات.`,
-      rejected: true,
-    });
+    // 3B. When Google's Free Tier blocks native image endpoints (limit: 0) while the user's Gemini key itself IS active & verified,
+    // synthesize a brand-new bespoke AI illustration via FLUX.1-schnell neural network (NO web search / NO stock photos!)
+    // and strictly audit the generated image with the user's Gemini Vision key.
+    const gMsgLower = String(googleImgErr?.message || "").toLowerCase();
+    const isGoogleFreeTierImageBlock =
+      gMsgLower.includes("limit: 0") ||
+      gMsgLower.includes("free_tier") ||
+      gMsgLower.includes("billing") ||
+      gMsgLower.includes("paid tier") ||
+      gMsgLower.includes("not found") ||
+      gMsgLower.includes("not supported");
+
+    if (artDirectorVerified && isGoogleFreeTierImageBlock) {
+      const fluxImage = await fetchFluxSchnellRealImage(backgroundScenePrompt);
+      if (fluxImage) {
+        const visionCheck = await verifyGeneratedCoverSafe(fluxImage.mimeType, fluxImage.data);
+        if (visionCheck.safe) {
+          return res.json({
+            imageDataUrl: `data:${fluxImage.mimeType};base64,${fluxImage.data}`,
+            needsTitleOverlay: true,
+            trimBottomWatermark: false,
+            promptUsed: backgroundScenePrompt,
+            modelUsed: "gemini-art-director+flux.1-schnell+gemini-vision",
+            route: "images",
+          });
+        }
+
+        // Single clean inanimate retry if diffusion accidentally drew an unwanted figure
+        const retryImg = await fetchFluxSchnellRealImage(
+          `Pure deserted inanimate landscape and architectural still-life book cover art: ${backgroundScenePrompt}, completely empty silent scenery, crisp lighting, dark upper sky`
+        );
+        if (retryImg) {
+          const retryCheck = await verifyGeneratedCoverSafe(retryImg.mimeType, retryImg.data);
+          if (retryCheck.safe) {
+            return res.json({
+              imageDataUrl: `data:${retryImg.mimeType};base64,${retryImg.data}`,
+              needsTitleOverlay: true,
+              trimBottomWatermark: false,
+              promptUsed: backgroundScenePrompt,
+              modelUsed: "gemini-art-director+flux.1-schnell+gemini-vision",
+              route: "images",
+            });
+          }
+        }
+
+        return res.status(400).json({
+          error: `⛔ تم حظر الصورة المصنوعة لأنها خالفت القوانين (${visionCheck.reason || "تحتوي على ذوات أرواح: إنسان أو حيوان، أو شرك/مخالفة شرعية"}). أعد وصف المشهد بشكل أوضح للطبيعة أو الجمادات.`,
+          rejected: true,
+        });
+      }
+    }
+
+    throw googleImgErr || new Error("تعذر صنع الغلاف بالذكاء الاصطناعي حالياً.");
   } catch (err: any) {
     req.log.error({ err }, "Direct AI cover creation failed");
     const formatted = formatGeminiError(err?.message || String(err || "Unknown error"), "image");

@@ -85,7 +85,7 @@ function formatGeminiClientError(errMsg: string, context: 'text' | 'image' = 'te
   }
   if (lower.includes('limit: 0')) {
     if (context === 'image') {
-      return `⏳ انتهى الليمت (الحصة المتاحة) لصنع الصور على هذا المفتاح حالياً، أو أن حصة الصور من Google AI Studio مقيدة (limit: 0). يرجى الانتظار أو استخدام مفتاح آخر مفعّل لصنع الصور في «الإعدادات».\n(رد Google الفعلي: ${detail})`;
+      return `⚠️ مفتاح Google AI Studio المجاني مقيد لصور Gemini المباشرة (limit: 0 بدون فواتير). أعد المحاولة بعد لحظات أو استخدم مفتاحاً مفعّلاً في «الإعدادات».\n(رد Google الفعلي: ${detail})`;
     }
     return `⏳ انتهى الليمت / الحصة المتاحة لهذا النموذج على هذا المفتاح (limit: 0). جرّب إنشاء مفتاح جديد في مشروع جديد (New Project) من Google AI Studio.\n(رد Google الفعلي: ${detail})`;
   }

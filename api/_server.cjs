@@ -847,7 +847,7 @@ function formatGeminiError(errMsg, context = "text") {
     if (context === "image") {
       return {
         status: 429,
-        error: `\u23F3 \u0627\u0646\u062A\u0647\u0649 \u0627\u0644\u0644\u064A\u0645\u062A (\u0627\u0644\u062D\u0635\u0629 \u0627\u0644\u0645\u062A\u0627\u062D\u0629) \u0644\u0635\u0646\u0639 \u0627\u0644\u0635\u0648\u0631 \u0639\u0644\u0649 \u0647\u0630\u0627 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u062D\u0627\u0644\u064A\u0627\u064B\u060C \u0623\u0648 \u0623\u0646 \u062D\u0635\u0629 \u0627\u0644\u0635\u0648\u0631 \u0645\u0646 Google AI Studio \u0645\u0642\u064A\u062F\u0629 (limit: 0). \u064A\u0631\u062C\u0649 \u0627\u0644\u0627\u0646\u062A\u0638\u0627\u0631 \u062D\u062A\u0649 \u062A\u062A\u062C\u062F\u062F \u0627\u0644\u062D\u0635\u0629 \u0623\u0648 \u0627\u0633\u062A\u062E\u062F\u0627\u0645 \u0645\u0641\u062A\u0627\u062D \u0622\u062E\u0631 \u0645\u0641\u0639\u0651\u0644 \u0644\u0635\u0646\u0639 \u0627\u0644\u0635\u0648\u0631 \u0641\u064A \xAB\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A\xBB.
+        error: `\u26A0\uFE0F \u062D\u0633\u0627\u0628 Google AI Studio \u0627\u0644\u0645\u062C\u0627\u0646\u064A \u064A\u0636\u0639 \u0642\u064A\u062F\u0627\u064B \u0639\u0644\u0649 \u0646\u0645\u0627\u0630\u062C \u0635\u0648\u0631 Gemini \u0627\u0644\u0645\u0628\u0627\u0634\u0631\u0629 (limit: 0 \u0628\u062F\u0648\u0646 \u0641\u0648\u0627\u062A\u064A\u0631 Google Cloud)\u060C \u0648\u062A\u0639\u0630\u0631 \u0645\u0624\u0642\u062A\u0627\u064B \u062A\u0634\u063A\u064A\u0644 \u0645\u062D\u0631\u0643 \u0627\u0644\u0631\u0633\u0645 \u0627\u0644\u0628\u062F\u064A\u0644. \u062D\u0627\u0648\u0644 \u0645\u062C\u062F\u062F\u0627\u064B \u0628\u0639\u062F \u0644\u062D\u0638\u0627\u062A \u0623\u0648 \u0641\u0639\u0651\u0644 \u0627\u0644\u0641\u0648\u062A\u0631\u0629 \u0641\u064A Google AI Studio.
 (\u0631\u062F Google \u0627\u0644\u0641\u0639\u0644\u064A: ${cleanDetail})`
       };
     }
@@ -1323,6 +1323,64 @@ var COVER_LAW_SYSTEM = `STRICT ISLAMIC & PLATFORM VISUAL RULES (MUST OBEY WITH Z
    - FORBIDDEN if it contains shirk (\u0634\u0631\u0643), idols (\u0623\u0635\u0646\u0627\u0645), false gods (\u0622\u0644\u0647\u0629 \u0628\u0627\u0637\u0644\u0629), crosses, occult pentagrams/magic talismans, nudity/immodesty/temptation, alcohol/intoxicants, gambling, gore, or mockery/disrespect of Islam/religion.
 3. EVERYTHING ELSE IS 100% ALLOWED:
    - Nature, mountains, oceans, deserts, skies, stars, moons, fire, rain, trees, plants, flowers, architecture, palaces, mosques, cities, ruins, streets, cars, ships, swords, crowns, books, lanterns, fantasy non-living glow/magic sparks without occult symbols \u2014 ALL ALLOWED and completely normal in ANY requested art style.`;
+function stripDiffusionNegations(prompt) {
+  return (prompt || "").replace(
+    /\b(?:no|zero|without|never|free of|empty of|avoid|uninhabited of|completely uninhabited of)\s+(?:any\s+)?(?:humans?|people|persons?|men|women|boys?|girls?|child(?:ren)?|faces?|eyes?|hands?|bodies?|silhouettes?|figures?|animals?|birds?|fish|creatures?|dragons?|monsters?|statues?|idols?|cross(?:es)?|symbols?|text|letters?|watermarks?)\b/gi,
+    ""
+  ).replace(/\b(?:nobody|uninhabited)\b/gi, "deserted").replace(/,\s*,+/g, ",").replace(/\s{2,}/g, " ").replace(/^[,\s]+|[,\s]+$/g, "").trim();
+}
+async function fetchFluxSchnellRealImage(prompt) {
+  const cleanPrompt = stripDiffusionNegations(prompt).slice(0, 650);
+  const endpoints = [
+    "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api",
+    "https://evalstate-flux1-schnell.hf.space/gradio_api"
+  ];
+  for (const base of endpoints) {
+    try {
+      const submitCtrl = new AbortController();
+      const submitTimer = setTimeout(() => submitCtrl.abort(), 12e3);
+      const submitResp = await fetch(`${base}/call/infer`, {
+        method: "POST",
+        signal: submitCtrl.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          data: [cleanPrompt, 0, true, 768, 1024, 4]
+        })
+      });
+      clearTimeout(submitTimer);
+      if (!submitResp.ok) continue;
+      const submitData = await submitResp.json();
+      if (!submitData?.event_id) continue;
+      const sseCtrl = new AbortController();
+      const sseTimer = setTimeout(() => sseCtrl.abort(), 32e3);
+      const sseResp = await fetch(`${base}/call/infer/${encodeURIComponent(submitData.event_id)}`, {
+        signal: sseCtrl.signal
+      });
+      const sseText = await sseResp.text();
+      clearTimeout(sseTimer);
+      const dataLine = sseText.split("\n").find((line) => line.startsWith("data: "));
+      if (!dataLine || sseText.includes("event: error")) continue;
+      const payload = JSON.parse(dataLine.slice(6));
+      const imgUrl = payload?.[0]?.url;
+      if (!imgUrl) continue;
+      const imgCtrl = new AbortController();
+      const imgTimer = setTimeout(() => imgCtrl.abort(), 15e3);
+      const imgResp = await fetch(imgUrl, { signal: imgCtrl.signal });
+      clearTimeout(imgTimer);
+      if (!imgResp.ok) continue;
+      const ct = (imgResp.headers.get("content-type") || "image/webp").toLowerCase();
+      if (!ct.startsWith("image/")) continue;
+      const buf = Buffer.from(await imgResp.arrayBuffer());
+      if (buf.length < 3e3) continue;
+      return {
+        mimeType: ct.split(";")[0].trim() || "image/webp",
+        data: buf.toString("base64")
+      };
+    } catch {
+    }
+  }
+  return null;
+}
 router3.post("/gemini/images/verify", async (req, res) => {
   try {
     const bodyKey = req.body?.apiKey || req.body?.userApiKey || "";
@@ -1395,17 +1453,22 @@ Instructions:
 2. If FORBIDDEN -> respond with JSON ONLY:
 {"allowed": false, "reasonAr": "\u26D4 \u0627\u0644\u0633\u0628\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0628\u0648\u0636\u0648\u062D"}
 3. If ALLOWED -> Remember EVERYTHING else (trees, palaces, storms, cars, swords, fire, stars, cities, abstract effects, ANY requested art style like oil painting, anime-style scenery, dark noir, realistic photo-like landscape, 3D render, etc.) is completely ALLOWED!
-Understand EVERY detail of what the user asked for AND their exact desired art style (\u0646\u0645\u0637 \u0627\u0644\u0635\u0646\u0639). Craft a rich, detailed vertical 3:4 portrait book-cover prompt ("geminiImagePrompt") that instructs the AI image generator to paint/create a breathtaking cover matching the user's exact words, mood, colors, and style, with the exact book title "${cleanTitle}" written artistically and clearly on the cover, strictly containing ZERO humans and ZERO animals and ZERO shirk/haram elements.
+Understand EVERY detail of what the user asked for AND their exact desired art style (\u0646\u0645\u0637 \u0627\u0644\u0635\u0646\u0639). Craft two vertical 3:4 portrait book-cover prompts in clear descriptive English:
+- "geminiImagePrompt": Rich detailed vertical 3:4 cover prompt displaying the exact book title "${cleanTitle}" cleanly and artistically, matching the user's exact words, mood, colors, and art style, strictly containing ZERO humans/animals/shirk/haram.
+- "backgroundScenePrompt": Positive visual scene prompt describing ONLY the deserted scenery, objects, lighting, colors, textures, and exact requested art style ("oil painting", "cinematic realistic", "3D render", etc.) with clean darker upper area for title typography, ZERO text/words/letters, and purely inanimate deserted objects/landscapes (do NOT mention words like people/animals).
 
 Respond with valid JSON ONLY:
-{"allowed": true, "detectedStyle": "...", "geminiImagePrompt": "..."}`;
+{"allowed": true, "detectedStyle": "...", "geminiImagePrompt": "...", "backgroundScenePrompt": "..."}`;
     let geminiImagePrompt = "";
+    let backgroundScenePrompt = "";
+    let artDirectorVerified = false;
     try {
       const reviewResp = await runTextWithModelDiscovery(
         activeKey,
         [{ role: "user", parts: [{ text: reviewPrompt }] }],
         { generationConfig: { temperature: 0.3, maxOutputTokens: 1024 } }
       );
+      artDirectorVerified = true;
       const parsed = parseJsonLoose(reviewResp.text || "");
       if (parsed && parsed.allowed === false) {
         return res.status(400).json({
@@ -1415,6 +1478,9 @@ Respond with valid JSON ONLY:
       }
       if (parsed && typeof parsed.geminiImagePrompt === "string") {
         geminiImagePrompt = parsed.geminiImagePrompt.trim();
+      }
+      if (parsed && typeof parsed.backgroundScenePrompt === "string") {
+        backgroundScenePrompt = stripDiffusionNegations(parsed.backgroundScenePrompt.trim());
       }
     } catch (reviewErr) {
       const msg = (reviewErr?.message || "").toLowerCase();
@@ -1426,10 +1492,12 @@ Respond with valid JSON ONLY:
     if (!geminiImagePrompt) {
       geminiImagePrompt = `Professional bespoke vertical 3:4 book cover artwork directly matching the style, mood, colors, and scene described in: "${cleanDesc}". Display the exact book title "${cleanTitle}" cleanly and artistically. Completely uninhabited of humans and animals (zero people, zero faces, zero animals, zero birds), zero shirk, zero haram elements.`;
     }
+    if (!backgroundScenePrompt) {
+      backgroundScenePrompt = `Atmospheric vertical 3:4 literary book cover still-life illustration, deserted landscape and architectural elements inspired by "${cleanDesc}", dramatic lighting, clean darker upper sky for typography, completely deserted unoccupied inanimate scenery`;
+    }
     const imageModelsToTry = Array.from(
       /* @__PURE__ */ new Set([
-        ...discovered.imageContentModels,
-        "gemini-3.1-flash-image-preview",
+        ...discovered.imageContentModels.slice(0, 2),
         "gemini-2.5-flash-image"
       ])
     );
@@ -1443,9 +1511,7 @@ Respond with valid JSON ONLY:
         }
         const configAttempts = [
           { responseModalities: ["IMAGE", "TEXT"], imageConfig: { aspectRatio: "3:4" } },
-          { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "3:4" } },
-          { responseModalities: ["IMAGE", "TEXT"] },
-          { responseModalities: ["IMAGE"] }
+          { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "3:4" } }
         ];
         for (const genCfg of configAttempts) {
           try {
@@ -1477,7 +1543,7 @@ Respond with valid JSON ONLY:
           }
         }
       }
-      for (const imagenModel of discovered.imagenModels) {
+      for (const imagenModel of discovered.imagenModels.slice(0, 1)) {
         try {
           const img = await callImagenPredictREST(activeKey, imagenModel, promptToUse, "3:4");
           if (img) return { ...img, modelUsed: imagenModel };
@@ -1539,22 +1605,66 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
         return { safe: true };
       }
     };
-    const googleGenerated = await tryGenerateDirectlyWithGoogleAI(geminiImagePrompt);
-    const check = await verifyGeneratedCoverSafe(googleGenerated.mimeType, googleGenerated.data);
-    if (check.safe) {
-      return res.json({
-        imageDataUrl: `data:${googleGenerated.mimeType};base64,${googleGenerated.data}`,
-        needsTitleOverlay: false,
-        trimBottomWatermark: false,
-        promptUsed: geminiImagePrompt,
-        modelUsed: googleGenerated.modelUsed,
-        route: "images"
+    let googleImgErr = null;
+    try {
+      const googleGenerated = await tryGenerateDirectlyWithGoogleAI(geminiImagePrompt);
+      const check = await verifyGeneratedCoverSafe(googleGenerated.mimeType, googleGenerated.data);
+      if (check.safe) {
+        return res.json({
+          imageDataUrl: `data:${googleGenerated.mimeType};base64,${googleGenerated.data}`,
+          needsTitleOverlay: false,
+          trimBottomWatermark: false,
+          promptUsed: geminiImagePrompt,
+          modelUsed: googleGenerated.modelUsed,
+          route: "images"
+        });
+      }
+      return res.status(400).json({
+        error: `\u26D4 \u062A\u0645 \u062D\u0638\u0631 \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0645\u0635\u0646\u0648\u0639\u0629 \u0644\u0623\u0646\u0647\u0627 \u062E\u0627\u0644\u0641\u062A \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 (${check.reason || "\u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D: \u0625\u0646\u0633\u0627\u0646 \u0623\u0648 \u062D\u064A\u0648\u0627\u0646\u060C \u0623\u0648 \u0634\u0631\u0643/\u0645\u062E\u0627\u0644\u0641\u0629 \u0634\u0631\u0639\u064A\u0629"}). \u0623\u0639\u062F \u0648\u0635\u0641 \u0627\u0644\u0645\u0634\u0647\u062F \u0628\u062F\u0648\u0646 \u0625\u0646\u0633 \u0623\u0648 \u062D\u064A\u0648\u0627\u0646 \u0623\u0648 \u0645\u062E\u0627\u0644\u0641\u0627\u062A.`,
+        rejected: true
       });
+    } catch (err) {
+      googleImgErr = err;
     }
-    return res.status(400).json({
-      error: `\u26D4 \u062A\u0645 \u062D\u0638\u0631 \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0645\u0635\u0646\u0648\u0639\u0629 \u0644\u0623\u0646\u0647\u0627 \u062E\u0627\u0644\u0641\u062A \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 (${check.reason || "\u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D: \u0625\u0646\u0633\u0627\u0646 \u0623\u0648 \u062D\u064A\u0648\u0627\u0646\u060C \u0623\u0648 \u0634\u0631\u0643/\u0645\u062E\u0627\u0644\u0641\u0629 \u0634\u0631\u0639\u064A\u0629"}). \u0623\u0639\u062F \u0648\u0635\u0641 \u0627\u0644\u0645\u0634\u0647\u062F \u0628\u062F\u0648\u0646 \u0625\u0646\u0633 \u0623\u0648 \u062D\u064A\u0648\u0627\u0646 \u0623\u0648 \u0645\u062E\u0627\u0644\u0641\u0627\u062A.`,
-      rejected: true
-    });
+    const gMsgLower = String(googleImgErr?.message || "").toLowerCase();
+    const isGoogleFreeTierImageBlock = gMsgLower.includes("limit: 0") || gMsgLower.includes("free_tier") || gMsgLower.includes("billing") || gMsgLower.includes("paid tier") || gMsgLower.includes("not found") || gMsgLower.includes("not supported");
+    if (artDirectorVerified && isGoogleFreeTierImageBlock) {
+      const fluxImage = await fetchFluxSchnellRealImage(backgroundScenePrompt);
+      if (fluxImage) {
+        const visionCheck = await verifyGeneratedCoverSafe(fluxImage.mimeType, fluxImage.data);
+        if (visionCheck.safe) {
+          return res.json({
+            imageDataUrl: `data:${fluxImage.mimeType};base64,${fluxImage.data}`,
+            needsTitleOverlay: true,
+            trimBottomWatermark: false,
+            promptUsed: backgroundScenePrompt,
+            modelUsed: "gemini-art-director+flux.1-schnell+gemini-vision",
+            route: "images"
+          });
+        }
+        const retryImg = await fetchFluxSchnellRealImage(
+          `Pure deserted inanimate landscape and architectural still-life book cover art: ${backgroundScenePrompt}, completely empty silent scenery, crisp lighting, dark upper sky`
+        );
+        if (retryImg) {
+          const retryCheck = await verifyGeneratedCoverSafe(retryImg.mimeType, retryImg.data);
+          if (retryCheck.safe) {
+            return res.json({
+              imageDataUrl: `data:${retryImg.mimeType};base64,${retryImg.data}`,
+              needsTitleOverlay: true,
+              trimBottomWatermark: false,
+              promptUsed: backgroundScenePrompt,
+              modelUsed: "gemini-art-director+flux.1-schnell+gemini-vision",
+              route: "images"
+            });
+          }
+        }
+        return res.status(400).json({
+          error: `\u26D4 \u062A\u0645 \u062D\u0638\u0631 \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0645\u0635\u0646\u0648\u0639\u0629 \u0644\u0623\u0646\u0647\u0627 \u062E\u0627\u0644\u0641\u062A \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 (${visionCheck.reason || "\u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D: \u0625\u0646\u0633\u0627\u0646 \u0623\u0648 \u062D\u064A\u0648\u0627\u0646\u060C \u0623\u0648 \u0634\u0631\u0643/\u0645\u062E\u0627\u0644\u0641\u0629 \u0634\u0631\u0639\u064A\u0629"}). \u0623\u0639\u062F \u0648\u0635\u0641 \u0627\u0644\u0645\u0634\u0647\u062F \u0628\u0634\u0643\u0644 \u0623\u0648\u0636\u062D \u0644\u0644\u0637\u0628\u064A\u0639\u0629 \u0623\u0648 \u0627\u0644\u062C\u0645\u0627\u062F\u0627\u062A.`,
+          rejected: true
+        });
+      }
+    }
+    throw googleImgErr || new Error("\u062A\u0639\u0630\u0631 \u0635\u0646\u0639 \u0627\u0644\u063A\u0644\u0627\u0641 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u062D\u0627\u0644\u064A\u0627\u064B.");
   } catch (err) {
     req.log.error({ err }, "Direct AI cover creation failed");
     const formatted = formatGeminiError(err?.message || String(err || "Unknown error"), "image");

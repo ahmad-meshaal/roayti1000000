@@ -77,7 +77,7 @@ export function formatGeminiError(errMsg: string, context: "text" | "image" = "t
     if (context === "image") {
       return {
         status: 429,
-        error: `⏳ انتهى الليمت (الحصة المتاحة) لصنع الصور على هذا المفتاح حالياً، أو أن حصة الصور من Google AI Studio مقيدة (limit: 0). يرجى الانتظار حتى تتجدد الحصة أو استخدام مفتاح آخر مفعّل لصنع الصور في «الإعدادات».\n(رد Google الفعلي: ${cleanDetail})`,
+        error: `⚠️ حساب Google AI Studio المجاني يضع قيداً على نماذج صور Gemini المباشرة (limit: 0 بدون فواتير Google Cloud)، وتعذر مؤقتاً تشغيل محرك الرسم البديل. حاول مجدداً بعد لحظات أو فعّل الفوترة في Google AI Studio.\n(رد Google الفعلي: ${cleanDetail})`,
       };
     }
     return {
