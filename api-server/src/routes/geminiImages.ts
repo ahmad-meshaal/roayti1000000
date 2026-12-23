@@ -50,7 +50,7 @@ async function fetchFluxSchnellRealImage(prompt: string): Promise<{ mimeType: st
   for (const base of endpoints) {
     try {
       const submitCtrl = new AbortController();
-      const submitTimer = setTimeout(() => submitCtrl.abort(), 12000);
+      const submitTimer = setTimeout(() => submitCtrl.abort(), 8000);
       const submitResp = await fetch(`${base}/call/infer`, {
         method: "POST",
         signal: submitCtrl.signal,
@@ -66,7 +66,7 @@ async function fetchFluxSchnellRealImage(prompt: string): Promise<{ mimeType: st
       if (!submitData?.event_id) continue;
 
       const sseCtrl = new AbortController();
-      const sseTimer = setTimeout(() => sseCtrl.abort(), 32000);
+      const sseTimer = setTimeout(() => sseCtrl.abort(), 22000);
       const sseResp = await fetch(`${base}/call/infer/${encodeURIComponent(submitData.event_id)}`, {
         signal: sseCtrl.signal,
       });
@@ -81,7 +81,7 @@ async function fetchFluxSchnellRealImage(prompt: string): Promise<{ mimeType: st
       if (!imgUrl) continue;
 
       const imgCtrl = new AbortController();
-      const imgTimer = setTimeout(() => imgCtrl.abort(), 15000);
+      const imgTimer = setTimeout(() => imgCtrl.abort(), 12000);
       const imgResp = await fetch(imgUrl, { signal: imgCtrl.signal });
       clearTimeout(imgTimer);
       if (!imgResp.ok) continue;
@@ -303,19 +303,22 @@ Respond with valid JSON ONLY:
             }
           }
         }
+        if (sawQuotaLimit) break;
       }
 
-      for (const imagenModel of discovered.imagenModels.slice(0, 1)) {
-        try {
-          const img = await callImagenPredictREST(activeKey, imagenModel, promptToUse, "3:4");
-          if (img) return { ...img, modelUsed: imagenModel };
-        } catch (err: any) {
-          lastImageError = err;
-          const errLower = String(err?.message || "").toLowerCase();
-          req.log.warn({ imagenModel, err: err?.message }, "Imagen model attempt failed");
-          if (err?.statusCode === 429 || errLower.includes("limit: 0") || errLower.includes("quota") || errLower.includes("resource_exhausted")) {
-            sawQuotaLimit = true;
-            if (!quotaMessage) quotaMessage = err?.message || "";
+      if (!sawQuotaLimit) {
+        for (const imagenModel of discovered.imagenModels.slice(0, 1)) {
+          try {
+            const img = await callImagenPredictREST(activeKey, imagenModel, promptToUse, "3:4");
+            if (img) return { ...img, modelUsed: imagenModel };
+          } catch (err: any) {
+            lastImageError = err;
+            const errLower = String(err?.message || "").toLowerCase();
+            req.log.warn({ imagenModel, err: err?.message }, "Imagen model attempt failed");
+            if (err?.statusCode === 429 || errLower.includes("limit: 0") || errLower.includes("quota") || errLower.includes("resource_exhausted")) {
+              sawQuotaLimit = true;
+              if (!quotaMessage) quotaMessage = err?.message || "";
+            }
           }
         }
       }
@@ -446,6 +449,17 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
           rejected: true,
         });
       }
+
+      // If datacenter IP hit HF GPU queue/timeout, let user's browser synthesize via FLUX directly then audit with Gemini Vision
+      return res.json({
+        mode: "client_flux",
+        backgroundScenePrompt,
+        title: cleanTitle,
+        needsTitleOverlay: true,
+        promptUsed: backgroundScenePrompt,
+        modelUsed: "gemini-art-director+client-flux",
+        route: "images",
+      });
     }
 
     throw googleImgErr || new Error("تعذر صنع الغلاف بالذكاء الاصطناعي حالياً.");

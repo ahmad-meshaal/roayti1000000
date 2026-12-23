@@ -913,12 +913,14 @@ function extractInlineImageFromParts(parts) {
 }
 function rankTextModel(id) {
   const m = id.toLowerCase();
-  if (m === "gemini-2.5-flash") return 0;
-  if (m === "gemini-2.5-flash-lite") return 5;
-  if (m === "gemini-3.8-flash") return 10;
-  if (m === "gemini-3-flash-preview" || m === "gemini-3.0-flash") return 12;
-  if (m.startsWith("gemini-2.5") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 15;
-  if (m.startsWith("gemini-3") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 20;
+  if (m === "gemini-3.5-flash") return 0;
+  if (m === "gemini-3.5-flash-lite") return 3;
+  if (m === "gemini-3.8-flash") return 5;
+  if (m === "gemini-3-flash-preview" || m === "gemini-3.0-flash") return 8;
+  if (m.startsWith("gemini-3") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 12;
+  if (m === "gemini-2.5-flash") return 18;
+  if (m === "gemini-2.5-flash-lite") return 22;
+  if (m.startsWith("gemini-2.5") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 25;
   if (m === "gemini-2.0-flash-lite" || m === "gemini-2.0-flash") return 30;
   if (m.includes("flash-lite") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 35;
   if (m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio") && !m.includes("live")) return 40;
@@ -941,7 +943,9 @@ function rankImageModel(id) {
   return 60;
 }
 async function fetchGoogleModelsList(apiKey) {
-  const resp = await fetch(`${GEMINI_BASE}/models?key=${encodeURIComponent(apiKey)}&pageSize=100`);
+  const resp = await fetch(`${GEMINI_BASE}/models?key=${encodeURIComponent(apiKey)}&pageSize=100`, {
+    signal: AbortSignal.timeout(8e3)
+  });
   const raw = await resp.text();
   let data = null;
   try {
@@ -1040,7 +1044,8 @@ async function callGeminiGenerateContentREST(apiKey, modelId, contents, generati
   const resp = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(12e3)
   });
   const rawText = await resp.text();
   let json;
@@ -1070,7 +1075,8 @@ async function callImagenPredictREST(apiKey, modelId, prompt, aspectRatio = "3:4
     body: JSON.stringify({
       instances: [{ prompt }],
       parameters: { sampleCount: 1, aspectRatio }
-    })
+    }),
+    signal: AbortSignal.timeout(12e3)
   });
   const rawText = await resp.text();
   let json;
@@ -1103,7 +1109,7 @@ async function runTextWithModelDiscovery(apiKey, contents, opts) {
   ].filter((m, i, arr) => m && arr.indexOf(m) === i);
   let firstQuotaErr = null;
   let lastErr = null;
-  for (const currentModel of ordered.slice(0, 12)) {
+  for (const currentModel of ordered.slice(0, 6)) {
     try {
       const res = await callGeminiGenerateContentREST(
         apiKey,
@@ -1336,7 +1342,7 @@ async function fetchFluxSchnellRealImage(prompt) {
   for (const base of endpoints) {
     try {
       const submitCtrl = new AbortController();
-      const submitTimer = setTimeout(() => submitCtrl.abort(), 12e3);
+      const submitTimer = setTimeout(() => submitCtrl.abort(), 8e3);
       const submitResp = await fetch(`${base}/call/infer`, {
         method: "POST",
         signal: submitCtrl.signal,
@@ -1350,7 +1356,7 @@ async function fetchFluxSchnellRealImage(prompt) {
       const submitData = await submitResp.json();
       if (!submitData?.event_id) continue;
       const sseCtrl = new AbortController();
-      const sseTimer = setTimeout(() => sseCtrl.abort(), 32e3);
+      const sseTimer = setTimeout(() => sseCtrl.abort(), 22e3);
       const sseResp = await fetch(`${base}/call/infer/${encodeURIComponent(submitData.event_id)}`, {
         signal: sseCtrl.signal
       });
@@ -1362,7 +1368,7 @@ async function fetchFluxSchnellRealImage(prompt) {
       const imgUrl = payload?.[0]?.url;
       if (!imgUrl) continue;
       const imgCtrl = new AbortController();
-      const imgTimer = setTimeout(() => imgCtrl.abort(), 15e3);
+      const imgTimer = setTimeout(() => imgCtrl.abort(), 12e3);
       const imgResp = await fetch(imgUrl, { signal: imgCtrl.signal });
       clearTimeout(imgTimer);
       if (!imgResp.ok) continue;
@@ -1540,18 +1546,21 @@ Respond with valid JSON ONLY:
             }
           }
         }
+        if (sawQuotaLimit) break;
       }
-      for (const imagenModel of discovered.imagenModels.slice(0, 1)) {
-        try {
-          const img = await callImagenPredictREST(activeKey, imagenModel, promptToUse, "3:4");
-          if (img) return { ...img, modelUsed: imagenModel };
-        } catch (err) {
-          lastImageError = err;
-          const errLower = String(err?.message || "").toLowerCase();
-          req.log.warn({ imagenModel, err: err?.message }, "Imagen model attempt failed");
-          if (err?.statusCode === 429 || errLower.includes("limit: 0") || errLower.includes("quota") || errLower.includes("resource_exhausted")) {
-            sawQuotaLimit = true;
-            if (!quotaMessage) quotaMessage = err?.message || "";
+      if (!sawQuotaLimit) {
+        for (const imagenModel of discovered.imagenModels.slice(0, 1)) {
+          try {
+            const img = await callImagenPredictREST(activeKey, imagenModel, promptToUse, "3:4");
+            if (img) return { ...img, modelUsed: imagenModel };
+          } catch (err) {
+            lastImageError = err;
+            const errLower = String(err?.message || "").toLowerCase();
+            req.log.warn({ imagenModel, err: err?.message }, "Imagen model attempt failed");
+            if (err?.statusCode === 429 || errLower.includes("limit: 0") || errLower.includes("quota") || errLower.includes("resource_exhausted")) {
+              sawQuotaLimit = true;
+              if (!quotaMessage) quotaMessage = err?.message || "";
+            }
           }
         }
       }
@@ -1661,6 +1670,15 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
           rejected: true
         });
       }
+      return res.json({
+        mode: "client_flux",
+        backgroundScenePrompt,
+        title: cleanTitle,
+        needsTitleOverlay: true,
+        promptUsed: backgroundScenePrompt,
+        modelUsed: "gemini-art-director+client-flux",
+        route: "images"
+      });
     }
     throw googleImgErr || new Error("\u062A\u0639\u0630\u0631 \u0635\u0646\u0639 \u0627\u0644\u063A\u0644\u0627\u0641 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u062D\u0627\u0644\u064A\u0627\u064B.");
   } catch (err) {

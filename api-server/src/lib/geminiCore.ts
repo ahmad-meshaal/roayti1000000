@@ -145,12 +145,14 @@ export function extractInlineImageFromParts(parts: any[]): { mimeType: string; d
 
 function rankTextModel(id: string): number {
   const m = id.toLowerCase();
-  if (m === "gemini-2.5-flash") return 0;
-  if (m === "gemini-2.5-flash-lite") return 5;
-  if (m === "gemini-3.8-flash") return 10;
-  if (m === "gemini-3-flash-preview" || m === "gemini-3.0-flash") return 12;
-  if (m.startsWith("gemini-2.5") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 15;
-  if (m.startsWith("gemini-3") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 20;
+  if (m === "gemini-3.5-flash") return 0;
+  if (m === "gemini-3.5-flash-lite") return 3;
+  if (m === "gemini-3.8-flash") return 5;
+  if (m === "gemini-3-flash-preview" || m === "gemini-3.0-flash") return 8;
+  if (m.startsWith("gemini-3") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 12;
+  if (m === "gemini-2.5-flash") return 18;
+  if (m === "gemini-2.5-flash-lite") return 22;
+  if (m.startsWith("gemini-2.5") && m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 25;
   if (m === "gemini-2.0-flash-lite" || m === "gemini-2.0-flash") return 30;
   if (m.includes("flash-lite") && !m.includes("image") && !m.includes("tts") && !m.includes("audio")) return 35;
   if (m.includes("flash") && !m.includes("image") && !m.includes("tts") && !m.includes("audio") && !m.includes("live")) return 40;
@@ -177,7 +179,9 @@ function rankImageModel(id: string): number {
 export async function fetchGoogleModelsList(
   apiKey: string
 ): Promise<{ ok: boolean; status: number; errorDetail?: string; models: any[] }> {
-  const resp = await fetch(`${GEMINI_BASE}/models?key=${encodeURIComponent(apiKey)}&pageSize=100`);
+  const resp = await fetch(`${GEMINI_BASE}/models?key=${encodeURIComponent(apiKey)}&pageSize=100`, {
+    signal: AbortSignal.timeout(8000),
+  });
   const raw = await resp.text();
   let data: any = null;
   try {
@@ -309,6 +313,7 @@ export async function callGeminiGenerateContentREST(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(12000),
   });
 
   const rawText = await resp.text();
@@ -353,6 +358,7 @@ export async function callImagenPredictREST(
       instances: [{ prompt }],
       parameters: { sampleCount: 1, aspectRatio },
     }),
+    signal: AbortSignal.timeout(12000),
   });
 
   const rawText = await resp.text();
@@ -399,7 +405,7 @@ export async function runTextWithModelDiscovery(
   let firstQuotaErr: any = null;
   let lastErr: any = null;
 
-  for (const currentModel of ordered.slice(0, 12)) {
+  for (const currentModel of ordered.slice(0, 6)) {
     try {
       const res = await callGeminiGenerateContentREST(
         apiKey,

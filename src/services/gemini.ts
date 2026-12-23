@@ -146,12 +146,14 @@ function extractInlineImageFromParts(parts: any[]): { mimeType: string; data: st
 
 function rankTextModel(id: string): number {
   const m = id.toLowerCase();
-  if (m === 'gemini-2.5-flash') return 0;
-  if (m === 'gemini-2.5-flash-lite') return 5;
-  if (m === 'gemini-3.8-flash') return 10;
-  if (m === 'gemini-3-flash-preview' || m === 'gemini-3.0-flash') return 12;
-  if (m.startsWith('gemini-2.5') && m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('audio')) return 15;
-  if (m.startsWith('gemini-3') && m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('audio')) return 20;
+  if (m === 'gemini-3.5-flash') return 0;
+  if (m === 'gemini-3.5-flash-lite') return 3;
+  if (m === 'gemini-3.8-flash') return 5;
+  if (m === 'gemini-3-flash-preview' || m === 'gemini-3.0-flash') return 8;
+  if (m.startsWith('gemini-3') && m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('audio')) return 12;
+  if (m === 'gemini-2.5-flash') return 18;
+  if (m === 'gemini-2.5-flash-lite') return 22;
+  if (m.startsWith('gemini-2.5') && m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('audio')) return 25;
   if (m === 'gemini-2.0-flash-lite' || m === 'gemini-2.0-flash') return 30;
   if (m.includes('flash-lite') && !m.includes('image') && !m.includes('tts') && !m.includes('audio')) return 35;
   if (m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('audio') && !m.includes('live')) return 40;
@@ -259,12 +261,13 @@ async function directGenerateText(
   const { userApiKey: _u, safetySettings: _s, ...genCfg } = (config || {}) as Record<string, unknown>;
   let lastErr: any = null;
 
-  for (const modelId of textModels.slice(0, 12)) {
+  for (const modelId of textModels.slice(0, 6)) {
     try {
       const url = `${GEMINI_REST_BASE}/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(10000),
         body: JSON.stringify({
           contents,
           generationConfig: {
@@ -701,6 +704,66 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
   }
 }
 
+async function synthesizeFluxInBrowser(prompt: string): Promise<{ mimeType: string; data: string } | null> {
+  const cleanPrompt = (prompt || '')
+    .replace(/\b(?:no|zero|without|never|free of|empty of|avoid|uninhabited of)\s+(?:any\s+)?(?:humans?|people|persons?|men|women|boys?|girls?|child(?:ren)?|faces?|eyes?|hands?|silhouettes?|figures?|animals?|birds?|dragons?|monsters?|creatures?|statues?|idols?|cross(?:es)?|symbols?|text|letters?|watermarks?)\b/gi, '')
+    .replace(/\b(?:nobody|uninhabited)\b/gi, 'deserted')
+    .replace(/,\s*,+/g, ',')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, 650);
+
+  const endpoints = [
+    'https://black-forest-labs-flux-1-schnell.hf.space/gradio_api',
+    'https://evalstate-flux1-schnell.hf.space/gradio_api',
+  ];
+
+  for (const base of endpoints) {
+    try {
+      const subResp = await fetch(`${base}/call/infer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: [cleanPrompt, 0, true, 768, 1024, 4] }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!subResp.ok) continue;
+      const subJson = await subResp.json().catch(() => null);
+      if (!subJson?.event_id) continue;
+
+      const sseResp = await fetch(`${base}/call/infer/${encodeURIComponent(subJson.event_id)}`, {
+        signal: AbortSignal.timeout(35000),
+      });
+      const sseText = await sseResp.text();
+      const dataLine = sseText.split('\n').find((l) => l.startsWith('data: '));
+      if (!dataLine || sseText.includes('event: error')) continue;
+
+      const payload = JSON.parse(dataLine.slice(6));
+      const imgUrl = payload?.[0]?.url as string | undefined;
+      if (!imgUrl) continue;
+
+      const imgResp = await fetch(imgUrl, { signal: AbortSignal.timeout(15000) });
+      if (!imgResp.ok) continue;
+      const blob = await imgResp.blob();
+      const dataUrl: string = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read generated image'));
+        reader.readAsDataURL(blob);
+      });
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx === -1) continue;
+      const mimeMatch = dataUrl.slice(0, commaIdx).match(/data:([^;]+)/);
+      return {
+        mimeType: mimeMatch?.[1] || 'image/webp',
+        data: dataUrl.slice(commaIdx + 1),
+      };
+    } catch {
+      // try next Space
+    }
+  }
+  return null;
+}
+
 export const generateNovelCover = async (params: {
   title: string;
   description: string;
@@ -736,7 +799,21 @@ export const generateNovelCover = async (params: {
     });
 
     const parsed = await safeParseJson(response);
-    if (!parsed.isHtmlOrInvalid && response.status !== 404 && response.status !== 502 && response.status !== 503) {
+    if (!parsed.isHtmlOrInvalid && response.status !== 404 && response.status !== 502 && response.status !== 503 && response.status !== 504) {
+      if (parsed.ok && parsed.data?.mode === 'client_flux' && parsed.data?.backgroundScenePrompt) {
+        const flux = await synthesizeFluxInBrowser(parsed.data.backgroundScenePrompt);
+        if (flux) {
+          await auditGeneratedCoverWithGemini(customKey, flux.mimeType, flux.data);
+          const rawDataUrl = `data:${flux.mimeType};base64,${flux.data}`;
+          const finalImage = await compositeBookCoverWithTitle(rawDataUrl, params.title, false);
+          return {
+            imageDataUrl: finalImage,
+            promptUsed: parsed.data.promptUsed,
+          };
+        }
+        throw new Error('⏳ محرك توليد الصور مشغول مؤقتاً. أعد المحاولة بعد لحظات.');
+      }
+
       if (!parsed.ok || parsed.data?.error || !parsed.data?.imageDataUrl) {
         throw new Error(parsed.data?.error || '⏳ انتهى الليمت أو تعذر صنع الصورة مباشرة بمفتاح Google Gemini حالياً.');
       }
@@ -758,6 +835,7 @@ export const generateNovelCover = async (params: {
 
   // Direct Google AI Studio client call ONLY when backend /api proxy is unreachable — ZERO web image fallbacks
   let craftedPrompt = '';
+  let textModelsVerified = false;
   try {
     const dirReview = await directGenerateText(
       customKey,
@@ -785,6 +863,7 @@ If allowed, understand every detail and requested art style and craft a vivid ve
     const sIdx = cleaned.indexOf('{');
     const eIdx = cleaned.lastIndexOf('}');
     const parsedDir = JSON.parse(sIdx !== -1 && eIdx > sIdx ? cleaned.slice(sIdx, eIdx + 1) : cleaned);
+    textModelsVerified = true;
     if (parsedDir?.allowed === false) {
       throw new Error(parsedDir.reasonAr || '⛔ ممنوع حسب القوانين: الوصف يتضمن ذوات أرواح (إنسان أو حيوان) أو شركاً أو مخالفة شرعية.');
     }
@@ -866,6 +945,29 @@ If allowed, understand every detail and requested art style and craft a vivid ve
   }
 
   if (!generated) {
+    // If the user's Gemini key itself passed validation & Google only blocked native image generation on Free Tier (limit: 0),
+    // generate the custom AI cover illustration cleanly with FLUX.1-schnell and audit it with the user's Gemini Vision key.
+    const msgLower = lastImgErrMsg.toLowerCase();
+    const isFreeTierImgLimit =
+      msgLower.includes('limit: 0') ||
+      msgLower.includes('free_tier') ||
+      msgLower.includes('billing') ||
+      msgLower.includes('paid tier') ||
+      msgLower.includes('not found');
+
+    if (isFreeTierImgLimit && (craftedPrompt || imageModels.length > 0 || textModelsVerified)) {
+      const flux = await synthesizeFluxInBrowser(directPrompt);
+      if (flux) {
+        await auditGeneratedCoverWithGemini(customKey, flux.mimeType, flux.data);
+        const rawDataUrl = `data:${flux.mimeType};base64,${flux.data}`;
+        const finalImage = await compositeBookCoverWithTitle(rawDataUrl, params.title, false);
+        return {
+          imageDataUrl: finalImage,
+          promptUsed: directPrompt,
+        };
+      }
+    }
+
     throw new Error(
       formatGeminiClientError(
         lastImgErrMsg || 'limit: 0 (لا توجد حصة متاحة لصنع الصور على هذا المفتاح)',
