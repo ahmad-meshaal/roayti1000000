@@ -73,11 +73,22 @@ async function fetchFluxSchnellRealImage(prompt: string): Promise<{ mimeType: st
       const sseText = await sseResp.text();
       clearTimeout(sseTimer);
 
-      const dataLine = sseText.split("\n").find((line) => line.startsWith("data: "));
-      if (!dataLine || sseText.includes("event: error")) continue;
+      const dataLines = sseText
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data: "))
+        .map((line) => line.slice(6).trim())
+        .filter((raw) => raw && raw !== "null");
 
-      const payload = JSON.parse(dataLine.slice(6));
-      const imgUrl = payload?.[0]?.url as string | undefined;
+      let imgUrl: string | undefined;
+      for (let i = dataLines.length - 1; i >= 0; i--) {
+        try {
+          const payload = JSON.parse(dataLines[i]);
+          if (Array.isArray(payload) && typeof payload?.[0]?.url === "string") {
+            imgUrl = payload[0].url;
+            break;
+          }
+        } catch {}
+      }
       if (!imgUrl) continue;
 
       const imgCtrl = new AbortController();
@@ -124,7 +135,7 @@ router.post("/gemini/images/verify", async (req, res) => {
     const visionCheck = await runTextWithModelDiscovery(
       activeKey,
       [{ role: "user", parts: [{ text: "Reply OK" }] }],
-      { generationConfig: { maxOutputTokens: 12, temperature: 0 } }
+      { generationConfig: { maxOutputTokens: 256, temperature: 0 } }
     );
 
     const primaryImageModel =
@@ -411,7 +422,7 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
       gMsgLower.includes("not found") ||
       gMsgLower.includes("not supported");
 
-    if (artDirectorVerified && isGoogleFreeTierImageBlock) {
+    if ((artDirectorVerified || discovered.verifiedWithGoogle) && isGoogleFreeTierImageBlock) {
       const fluxImage = await fetchFluxSchnellRealImage(backgroundScenePrompt);
       if (fluxImage) {
         const visionCheck = await verifyGeneratedCoverSafe(fluxImage.mimeType, fluxImage.data);

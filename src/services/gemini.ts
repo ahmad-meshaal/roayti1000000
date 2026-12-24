@@ -193,9 +193,10 @@ async function listModelsDirect(apiKey: string): Promise<{ ok: boolean; errorDet
   };
 }
 
-async function discoverModelsDirect(apiKey: string): Promise<{ textModels: string[]; imageModels: string[]; imagenModels: string[] }> {
+async function discoverModelsDirect(apiKey: string): Promise<{ verifiedWithGoogle: boolean; textModels: string[]; imageModels: string[]; imagenModels: string[] }> {
   const fallback = {
-    textModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.8-flash', 'gemini-3-flash-preview', 'gemma-3-27b-it'],
+    verifiedWithGoogle: false,
+    textModels: ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-2.5-flash', 'gemma-3-27b-it'],
     imageModels: [],
     imagenModels: [],
   };
@@ -242,6 +243,7 @@ async function discoverModelsDirect(apiKey: string): Promise<{ textModels: strin
     imagenModels.sort((a, b) => rankImageModel(a) - rankImageModel(b));
 
     return {
+      verifiedWithGoogle: true,
       textModels: textModels.length ? textModels : fallback.textModels,
       imageModels,
       imagenModels,
@@ -616,7 +618,7 @@ export const verifyGeminiApiKey = async (
     const res = await directGenerateText(
       cleanKey,
       [{ role: 'user', parts: [{ text: 'Reply with OK' }] }],
-      { maxOutputTokens: 16, temperature: 0 }
+      { maxOutputTokens: 256, temperature: 0 }
     );
     saveGeminiApiKeyToBothRoutes(cleanKey);
     if (typeof localStorage !== 'undefined') {
@@ -731,14 +733,25 @@ async function synthesizeFluxInBrowser(prompt: string): Promise<{ mimeType: stri
       if (!subJson?.event_id) continue;
 
       const sseResp = await fetch(`${base}/call/infer/${encodeURIComponent(subJson.event_id)}`, {
-        signal: AbortSignal.timeout(35000),
+        signal: AbortSignal.timeout(48000),
       });
       const sseText = await sseResp.text();
-      const dataLine = sseText.split('\n').find((l) => l.startsWith('data: '));
-      if (!dataLine || sseText.includes('event: error')) continue;
+      const dataLines = sseText
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith('data: '))
+        .map((l) => l.slice(6).trim())
+        .filter((raw) => raw && raw !== 'null');
 
-      const payload = JSON.parse(dataLine.slice(6));
-      const imgUrl = payload?.[0]?.url as string | undefined;
+      let imgUrl: string | undefined;
+      for (let i = dataLines.length - 1; i >= 0; i--) {
+        try {
+          const payload = JSON.parse(dataLines[i]);
+          if (Array.isArray(payload) && typeof payload?.[0]?.url === 'string') {
+            imgUrl = payload[0].url;
+            break;
+          }
+        } catch {}
+      }
       if (!imgUrl) continue;
 
       const imgResp = await fetch(imgUrl, { signal: AbortSignal.timeout(15000) });
@@ -874,7 +887,7 @@ If allowed, understand every detail and requested art style and craft a vivid ve
     if (dirErr?.message?.includes('⛔')) throw dirErr;
   }
 
-  const { imageModels, imagenModels } = await discoverModelsDirect(customKey);
+  const { verifiedWithGoogle, imageModels, imagenModels } = await discoverModelsDirect(customKey);
   const directPrompt =
     craftedPrompt ||
     `Professional bespoke vertical 3:4 book cover artwork directly matching the style, mood, colors, and scene described in: "${params.description}". Render the exact novel title "${params.title}" clearly and artistically. Completely uninhabited of humans and animals, zero shirk, zero haram elements.`;
@@ -955,7 +968,7 @@ If allowed, understand every detail and requested art style and craft a vivid ve
       msgLower.includes('paid tier') ||
       msgLower.includes('not found');
 
-    if (isFreeTierImgLimit && (craftedPrompt || imageModels.length > 0 || textModelsVerified)) {
+    if (isFreeTierImgLimit && (craftedPrompt || imageModels.length > 0 || textModelsVerified || verifiedWithGoogle)) {
       const flux = await synthesizeFluxInBrowser(directPrompt);
       if (flux) {
         await auditGeneratedCoverWithGemini(customKey, flux.mimeType, flux.data);

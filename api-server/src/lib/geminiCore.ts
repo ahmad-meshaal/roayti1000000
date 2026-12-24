@@ -5,6 +5,7 @@ export const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 export interface DiscoveredModels {
   fetchedAt: number;
+  verifiedWithGoogle: boolean;
   textModels: string[];
   imageContentModels: string[];
   imagenModels: string[];
@@ -48,8 +49,11 @@ export function resolveApiKeys(
   );
   const clientKey = cleanKey(bodyUserKey || configUserKey || headerKey);
   const serverKey = cleanKey(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY);
-  const keys = [clientKey, serverKey].filter((k, i, arr) => k && k.length > 10 && arr.indexOf(k) === i);
-  return { keys, userProvided: clientKey.length > 10 };
+  if (clientKey.length > 10) {
+    return { keys: [clientKey], userProvided: true };
+  }
+  const fallbackKeys = serverKey.length > 10 ? [serverKey] : [];
+  return { keys: fallbackKeys, userProvided: false };
 }
 
 export function extractRawGoogleError(errMsg: string): string {
@@ -213,7 +217,8 @@ export async function discoverModelsForKey(apiKey: string): Promise<DiscoveredMo
 
   const fallback: DiscoveredModels = {
     fetchedAt: Date.now(),
-    textModels: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-3-flash-preview", "gemma-3-27b-it"],
+    verifiedWithGoogle: false,
+    textModels: ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3-flash-preview", "gemini-2.5-flash", "gemma-3-27b-it"],
     imageContentModels: [
       "gemini-3.1-flash-image-preview",
       "gemini-3.1-flash-image",
@@ -276,6 +281,7 @@ export async function discoverModelsForKey(apiKey: string): Promise<DiscoveredMo
 
     const result: DiscoveredModels = {
       fetchedAt: Date.now(),
+      verifiedWithGoogle: true,
       textModels: textList.length > 0 ? textList : fallback.textModels,
       imageContentModels: imgContentList,
       imagenModels: imagenList,

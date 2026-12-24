@@ -38,7 +38,7 @@ async function handleVerifyTextRoute(req: any, res: any) {
     const result = await runTextWithModelDiscovery(
       activeKey,
       [{ role: "user", parts: [{ text: "Reply with OK" }] }],
-      { generationConfig: { maxOutputTokens: 16, temperature: 0 } }
+      { generationConfig: { maxOutputTokens: 256, temperature: 0 } }
     );
 
     return res.json({
