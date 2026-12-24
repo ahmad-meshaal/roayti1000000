@@ -58,25 +58,27 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const [pushStatusMsg, setPushStatusMsg] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
 
+  const safeUserId = currentUserId || '';
+  const storageKey = safeUserId 
+    ? `roayti_notifications_${safeUserId}` 
+    : 'roayti_notifications_guest';
+
   const refreshPushState = async () => {
-    const active = await isCurrentDeviceSubscribed();
-    setPushSubscribed(active);
+    try {
+      const active = await isCurrentDeviceSubscribed();
+      setPushSubscribed(active);
+    } catch {}
   };
 
   useEffect(() => {
     refreshPushState();
-    syncMobilePushAndHeartbeat(safeUserId || undefined);
+    syncMobilePushAndHeartbeat(safeUserId || undefined).catch(() => {});
     const onPushUpdated = () => {
       refreshPushState();
     };
     window.addEventListener('roayti-push-updated', onPushUpdated);
     return () => window.removeEventListener('roayti-push-updated', onPushUpdated);
   }, [safeUserId]);
-
-  const safeUserId = currentUserId || '';
-  const storageKey = safeUserId 
-    ? `roayti_notifications_${safeUserId}` 
-    : 'roayti_notifications_guest';
 
   // Load and generate dynamic notifications with bulletproof guards & server sync
   const loadNotifications = async () => {
