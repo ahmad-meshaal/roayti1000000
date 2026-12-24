@@ -1,7 +1,8 @@
 import { Router } from 'express';
-import { db } from '@workspace/db';
-import { commentsTable } from '@workspace/db/schema';
+import { db, novelsDb } from '@workspace/db';
+import { commentsTable, novelsTable } from '@workspace/db/schema';
 import { eq, and, asc } from 'drizzle-orm';
+import { createNotificationAndPush } from '../lib/webPush';
 
 const router = Router();
 
@@ -50,6 +51,24 @@ router.post('/novels/:novelId/chapters/:chapterId/comments', async (req, res) =>
     };
 
     const inserted = await db.insert(commentsTable).values(data).returning();
+
+    const novelRows = await novelsDb.select().from(novelsTable).where(eq(novelsTable.id, novelId)).limit(1).catch(() => []);
+    const targetNovel = novelRows[0];
+    if (targetNovel?.authorUid && targetNovel.authorUid !== authorUid) {
+      const preview = text.length > 80 ? `${text.slice(0, 80)}...` : text;
+      await createNotificationAndPush({
+        uid: targetNovel.authorUid,
+        type: 'new_comment',
+        title: `💬 تعليق جديد على «${targetNovel.title}»`,
+        body: `${authorName}: ${preview}`,
+        url: `/?novelId=${encodeURIComponent(novelId)}`,
+        actorUid: authorUid,
+        actorName: authorName,
+        novelId,
+        novelTitle: targetNovel.title,
+      }).catch(() => {});
+    }
+
     res.status(201).json(inserted[0]);
   } catch (e: any) {
     req.log.error(e);

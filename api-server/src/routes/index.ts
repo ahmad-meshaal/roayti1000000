@@ -15,6 +15,7 @@ import sitemapRouter from "./sitemap";
 import externalApiRouter from "./externalApi";
 import notificationsRouter from "./notifications";
 import moderationRouter from "./moderation";
+import pushRouter from "./push";
 
 const router: IRouter = Router();
 
@@ -34,5 +35,6 @@ router.use(sitemapRouter);
 router.use(externalApiRouter);
 router.use(notificationsRouter);
 router.use(moderationRouter);
+router.use(pushRouter);
 
 export default router;

@@ -187,18 +187,18 @@ var init_schema = __esm({
 });
 
 // server.ts
-var import_express19 = __toESM(require("express"), 1);
+var import_express20 = __toESM(require("express"), 1);
 var import_path3 = __toESM(require("path"), 1);
 var import_fs3 = __toESM(require("fs"), 1);
 var import_vite = require("vite");
 
 // api-server/src/app.ts
-var import_express18 = __toESM(require("express"), 1);
+var import_express19 = __toESM(require("express"), 1);
 var import_cors = __toESM(require("cors"), 1);
 var import_pino_http = __toESM(require("pino-http"), 1);
 
 // api-server/src/routes/index.ts
-var import_express17 = require("express");
+var import_express18 = require("express");
 
 // api-server/src/routes/health.ts
 var import_express = require("express");
@@ -1805,11 +1805,370 @@ router4.post("/upload", async (req, res) => {
 var upload_default = router4;
 
 // api-server/src/lib/imageModeration.ts
-var import_crypto2 = __toESM(require("crypto"), 1);
+var import_crypto3 = __toESM(require("crypto"), 1);
 var import_fs2 = __toESM(require("fs"), 1);
 var import_path2 = __toESM(require("path"), 1);
 init_schema();
+var import_drizzle_orm2 = require("drizzle-orm");
+
+// api-server/src/lib/webPush.ts
+var import_web_push = __toESM(require("web-push"), 1);
+var import_crypto2 = __toESM(require("crypto"), 1);
+init_schema();
 var import_drizzle_orm = require("drizzle-orm");
+var pushTablesReady = false;
+var cachedVapidKeys = null;
+var vapidConfigured = false;
+async function ensurePushTables() {
+  if (pushTablesReady) return;
+  await db.execute(import_drizzle_orm.sql`
+    CREATE TABLE IF NOT EXISTS system_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  await db.execute(import_drizzle_orm.sql`
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id TEXT PRIMARY KEY,
+      uid TEXT NOT NULL,
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT DEFAULT '',
+      created_at TIMESTAMP DEFAULT NOW(),
+      updated_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  await db.execute(import_drizzle_orm.sql`
+    CREATE INDEX IF NOT EXISTS idx_push_subscriptions_uid ON push_subscriptions (uid)
+  `);
+  await db.execute(import_drizzle_orm.sql`
+    CREATE TABLE IF NOT EXISTS user_activity (
+      uid TEXT PRIMARY KEY,
+      last_seen_at TIMESTAMP DEFAULT NOW(),
+      last_reengagement_push_at TIMESTAMP
+    )
+  `);
+  pushTablesReady = true;
+}
+async function getOrCreateVapidKeys() {
+  if (cachedVapidKeys) return cachedVapidKeys;
+  const envPub = (process.env.VAPID_PUBLIC_KEY || "").trim();
+  const envPriv = (process.env.VAPID_PRIVATE_KEY || "").trim();
+  if (envPub && envPriv) {
+    cachedVapidKeys = { publicKey: envPub, privateKey: envPriv };
+    return cachedVapidKeys;
+  }
+  await ensurePushTables();
+  const existingRes = await db.execute(import_drizzle_orm.sql`
+    SELECT key, value FROM system_settings
+    WHERE key IN ('push_vapid_public_key', 'push_vapid_private_key')
+  `);
+  const map = /* @__PURE__ */ new Map();
+  for (const r of existingRes?.rows || []) {
+    if (r?.key && r?.value) map.set(String(r.key), String(r.value));
+  }
+  let pub = map.get("push_vapid_public_key") || "";
+  let priv = map.get("push_vapid_private_key") || "";
+  if (!pub || !priv) {
+    const generated = import_web_push.default.generateVAPIDKeys();
+    await db.execute(import_drizzle_orm.sql`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('push_vapid_public_key', ${generated.publicKey}, NOW())
+      ON CONFLICT (key) DO NOTHING
+    `);
+    await db.execute(import_drizzle_orm.sql`
+      INSERT INTO system_settings (key, value, updated_at)
+      VALUES ('push_vapid_private_key', ${generated.privateKey}, NOW())
+      ON CONFLICT (key) DO NOTHING
+    `);
+    const reread = await db.execute(import_drizzle_orm.sql`
+      SELECT key, value FROM system_settings
+      WHERE key IN ('push_vapid_public_key', 'push_vapid_private_key')
+    `);
+    const map2 = /* @__PURE__ */ new Map();
+    for (const r of reread?.rows || []) {
+      if (r?.key && r?.value) map2.set(String(r.key), String(r.value));
+    }
+    pub = map2.get("push_vapid_public_key") || generated.publicKey;
+    priv = map2.get("push_vapid_private_key") || generated.privateKey;
+  }
+  cachedVapidKeys = { publicKey: pub, privateKey: priv };
+  return cachedVapidKeys;
+}
+async function ensureWebPushConfigured() {
+  const { publicKey, privateKey } = await getOrCreateVapidKeys();
+  if (!vapidConfigured) {
+    const contact = process.env.VAPID_SUBJECT || "mailto:roayti0@gmail.com";
+    import_web_push.default.setVapidDetails(contact, publicKey, privateKey);
+    vapidConfigured = true;
+  }
+  return { publicKey, privateKey };
+}
+async function getVapidPublicKey() {
+  const { publicKey } = await getOrCreateVapidKeys();
+  return publicKey;
+}
+async function recordUserActivity(uid) {
+  const cleanUid = String(uid || "").trim();
+  if (!cleanUid) return;
+  try {
+    await ensurePushTables();
+    await db.execute(import_drizzle_orm.sql`
+      INSERT INTO user_activity (uid, last_seen_at)
+      VALUES (${cleanUid}, NOW())
+      ON CONFLICT (uid) DO UPDATE SET last_seen_at = NOW()
+    `);
+  } catch (err) {
+    console.warn("[Push] recordUserActivity error:", err);
+  }
+}
+async function savePushSubscription(params) {
+  await ensurePushTables();
+  const cleanUid = String(params.uid || "").trim() || "guest";
+  const endpoint = String(params.endpoint || "").trim();
+  const p256dh = String(params.p256dh || "").trim();
+  const auth = String(params.auth || "").trim();
+  if (!endpoint || !p256dh || !auth) {
+    throw new Error("Invalid push subscription payload");
+  }
+  await db.execute(import_drizzle_orm.sql`
+    INSERT INTO push_subscriptions (id, uid, endpoint, p256dh, auth, user_agent, created_at, updated_at)
+    VALUES (${import_crypto2.default.randomUUID()}, ${cleanUid}, ${endpoint}, ${p256dh}, ${auth}, ${params.userAgent || ""}, NOW(), NOW())
+    ON CONFLICT (endpoint) DO UPDATE SET
+      uid = EXCLUDED.uid,
+      p256dh = EXCLUDED.p256dh,
+      auth = EXCLUDED.auth,
+      user_agent = EXCLUDED.user_agent,
+      updated_at = NOW()
+  `);
+  if (cleanUid !== "guest") {
+    await recordUserActivity(cleanUid);
+  }
+}
+async function removePushSubscription(endpoint) {
+  const clean = String(endpoint || "").trim();
+  if (!clean) return;
+  await ensurePushTables();
+  await db.execute(import_drizzle_orm.sql`DELETE FROM push_subscriptions WHERE endpoint = ${clean}`);
+}
+async function getUserPushSubscriptionCount(uid) {
+  const cleanUid = String(uid || "").trim();
+  if (!cleanUid) return 0;
+  await ensurePushTables();
+  const res = await db.execute(
+    import_drizzle_orm.sql`SELECT COUNT(*)::int AS cnt FROM push_subscriptions WHERE uid = ${cleanUid}`
+  );
+  return Number(res?.rows?.[0]?.cnt || 0);
+}
+async function deliverToSubscriptionRows(rows, payload) {
+  if (!rows || rows.length === 0) return { sent: 0, failed: 0 };
+  await ensureWebPushConfigured();
+  const wirePayload = JSON.stringify({
+    source: "roayti",
+    title: payload.title || "\u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A",
+    body: payload.body || "",
+    url: payload.url || "/",
+    icon: payload.icon || "/pwa-192x192.png",
+    badge: "/pwa-192x192.png",
+    tag: payload.tag || `roayti-${Date.now()}`
+  });
+  let sent = 0;
+  let failed = 0;
+  const CHUNK = 25;
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const batch = rows.slice(i, i + CHUNK);
+    await Promise.allSettled(
+      batch.map(async (row) => {
+        try {
+          await import_web_push.default.sendNotification(
+            {
+              endpoint: row.endpoint,
+              keys: { p256dh: row.p256dh, auth: row.auth }
+            },
+            wirePayload,
+            { TTL: 60 * 60 * 24 }
+          );
+          sent++;
+        } catch (err) {
+          failed++;
+          const code = Number(err?.statusCode || 0);
+          if (code === 404 || code === 410) {
+            await db.execute(import_drizzle_orm.sql`DELETE FROM push_subscriptions WHERE endpoint = ${row.endpoint}`).catch(() => {
+            });
+          }
+        }
+      })
+    );
+  }
+  return { sent, failed };
+}
+async function sendPushToUser(uid, payload) {
+  const cleanUid = String(uid || "").trim();
+  if (!cleanUid) return { sent: 0, failed: 0 };
+  try {
+    await ensurePushTables();
+    const res = await db.execute(
+      import_drizzle_orm.sql`SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE uid = ${cleanUid}`
+    );
+    return await deliverToSubscriptionRows(res?.rows || [], payload);
+  } catch (err) {
+    console.warn("[Push] sendPushToUser error:", err);
+    return { sent: 0, failed: 0 };
+  }
+}
+async function sendPushToUsers(uids, payload) {
+  const uniqueUids = Array.from(new Set(uids.map((u) => String(u || "").trim()).filter(Boolean)));
+  if (uniqueUids.length === 0) return { sent: 0, failed: 0 };
+  try {
+    await ensurePushTables();
+    const res = await db.execute(
+      import_drizzle_orm.sql`SELECT DISTINCT endpoint, p256dh, auth FROM push_subscriptions WHERE uid = ANY(${uniqueUids}::text[])`
+    );
+    return await deliverToSubscriptionRows(res?.rows || [], payload);
+  } catch (err) {
+    console.warn("[Push] sendPushToUsers error:", err);
+    return { sent: 0, failed: 0 };
+  }
+}
+async function sendPushToAllSubscribers(payload) {
+  try {
+    await ensurePushTables();
+    const res = await db.execute(
+      import_drizzle_orm.sql`SELECT DISTINCT endpoint, p256dh, auth FROM push_subscriptions`
+    );
+    return await deliverToSubscriptionRows(res?.rows || [], payload);
+  } catch (err) {
+    console.warn("[Push] sendPushToAllSubscribers error:", err);
+    return { sent: 0, failed: 0 };
+  }
+}
+async function createNotificationAndPush(params) {
+  const [inserted] = await db.insert(notificationsTable).values({
+    id: import_crypto2.default.randomUUID(),
+    uid: params.uid,
+    title: params.title,
+    body: params.body || "",
+    type: params.type || "general",
+    actorUid: params.actorUid || null,
+    actorName: params.actorName || null,
+    actorPhoto: params.actorPhoto || null,
+    novelId: params.novelId || null,
+    novelTitle: params.novelTitle || null,
+    read: false,
+    createdAt: /* @__PURE__ */ new Date()
+  }).returning();
+  await sendPushToUser(params.uid, {
+    title: params.title,
+    body: params.body,
+    url: params.url || (params.novelId ? `/?novelId=${encodeURIComponent(params.novelId)}` : "/"),
+    tag: `${params.type || "general"}-${params.novelId || params.uid}`
+  });
+  return inserted;
+}
+async function notifyFollowersOfNovelEvent(params) {
+  try {
+    if (!params.authorUid || !params.novelId) return;
+    const followerRows = await db.select({ followerUid: followsTable.followerUid }).from(followsTable).where((0, import_drizzle_orm.eq)(followsTable.followedUid, params.authorUid)).catch(() => []);
+    const recipientSet = new Set(
+      followerRows.map((r) => String(r?.followerUid || "").trim()).filter(Boolean)
+    );
+    if (params.kind === "new_chapter") {
+      const [libRows, progRows] = await Promise.all([
+        db.select({ uid: libraryTable.uid }).from(libraryTable).where((0, import_drizzle_orm.eq)(libraryTable.novelId, params.novelId)).catch(() => []),
+        db.select({ uid: readingProgressTable.uid }).from(readingProgressTable).where((0, import_drizzle_orm.eq)(readingProgressTable.novelId, params.novelId)).catch(() => [])
+      ]);
+      for (const r of [...libRows, ...progRows]) {
+        const u = String(r?.uid || "").trim();
+        if (u) recipientSet.add(u);
+      }
+    }
+    recipientSet.delete(params.authorUid);
+    const recipients = Array.from(recipientSet);
+    if (recipients.length === 0) return;
+    const authorLabel = (params.authorName || "").trim() || "\u0643\u0627\u062A\u0628 \u062A\u062A\u0627\u0628\u0639\u0647";
+    const title = params.kind === "new_novel" ? `\u{1F4D6} \u0631\u0648\u0627\u064A\u0629 \u062C\u062F\u064A\u062F\u0629 \u0645\u0646 ${authorLabel}` : `\u2728 \u0641\u0635\u0644 \u062C\u062F\u064A\u062F \u0641\u064A \xAB${params.novelTitle}\xBB`;
+    const body = params.kind === "new_novel" ? `\u0646\u0634\u0631 ${authorLabel} \u0631\u0648\u0627\u064A\u0629 \u062C\u062F\u064A\u062F\u0629 \u0628\u0639\u0646\u0648\u0627\u0646 \xAB${params.novelTitle}\xBB. \u0627\u0642\u0631\u0623\u0647\u0627 \u0627\u0644\u0622\u0646!` : `\u0646\u064F\u0634\u0631 \u0641\u0635\u0644 \u062C\u062F\u064A\u062F \u0628\u0639\u0646\u0648\u0627\u0646 \xAB${params.chapterTitle || "\u0641\u0635\u0644 \u062C\u062F\u064A\u062F"}\xBB \u0641\u064A \u0631\u0648\u0627\u064A\u0629 \xAB${params.novelTitle}\xBB.`;
+    const values = recipients.map((uid) => ({
+      id: import_crypto2.default.randomUUID(),
+      uid,
+      type: params.kind,
+      title,
+      body,
+      actorUid: params.authorUid,
+      actorName: authorLabel,
+      novelId: params.novelId,
+      novelTitle: params.novelTitle,
+      read: false,
+      createdAt: /* @__PURE__ */ new Date()
+    }));
+    for (let i = 0; i < values.length; i += 100) {
+      await db.insert(notificationsTable).values(values.slice(i, i + 100));
+    }
+    await sendPushToUsers(recipients, {
+      title,
+      body,
+      url: `/?novelId=${encodeURIComponent(params.novelId)}`,
+      tag: `${params.kind}-${params.novelId}`
+    });
+  } catch (err) {
+    console.warn("[Push] notifyFollowersOfNovelEvent error:", err);
+  }
+}
+async function runInactivityReengagementSweep(opts) {
+  await ensurePushTables();
+  const inactiveDays = Math.max(1, Number(opts?.inactiveDays || 5));
+  const res = await db.execute(import_drizzle_orm.sql`
+    SELECT DISTINCT ps.uid, u.display_name
+    FROM push_subscriptions ps
+    LEFT JOIN user_activity ua ON ua.uid = ps.uid
+    LEFT JOIN users u ON u.uid = ps.uid
+    WHERE ps.uid <> 'guest'
+      AND COALESCE(ua.last_seen_at, ps.updated_at) < NOW() - (${inactiveDays} || ' days')::interval
+      AND (
+        ua.last_reengagement_push_at IS NULL
+        OR ua.last_reengagement_push_at < NOW() - INTERVAL '7 days'
+      )
+    LIMIT 200
+  `);
+  const rows = res?.rows || [];
+  let notified = 0;
+  let sentPush = 0;
+  for (const row of rows) {
+    const uid = String(row.uid || "").trim();
+    if (!uid) continue;
+    const name = String(row.display_name || "").trim();
+    const title = "\u0627\u0634\u062A\u0642\u0646\u0627 \u0644\u0643 \u0641\u064A \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A \u2728";
+    const body = name ? `\u0645\u0631\u062D\u0628\u0627\u064B ${name}\u060C \u0647\u0646\u0627\u0643 \u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0641\u0635\u0648\u0644 \u062C\u062F\u064A\u062F\u0629 \u0628\u0627\u0646\u062A\u0638\u0627\u0631\u0643 \u0639\u0644\u0649 \u0631\u0648\u0627\u064A\u062A\u064A. \u0639\u062F \u0644\u0627\u0633\u062A\u0643\u0645\u0627\u0644 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0648\u0627\u0644\u0643\u062A\u0627\u0628\u0629 \u0627\u0644\u0622\u0646!` : "\u0647\u0646\u0627\u0643 \u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0641\u0635\u0648\u0644 \u062C\u062F\u064A\u062F\u0629 \u0628\u0627\u0646\u062A\u0638\u0627\u0631\u0643 \u0639\u0644\u0649 \u0631\u0648\u0627\u064A\u062A\u064A. \u0639\u062F \u0644\u0627\u0633\u062A\u0643\u0645\u0627\u0644 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0648\u0627\u0644\u0643\u062A\u0627\u0628\u0629 \u0627\u0644\u0622\u0646!";
+    await db.insert(notificationsTable).values({
+      id: import_crypto2.default.randomUUID(),
+      uid,
+      type: "reengagement",
+      title,
+      body,
+      read: false,
+      createdAt: /* @__PURE__ */ new Date()
+    }).catch(() => {
+    });
+    const pushRes = await sendPushToUser(uid, {
+      title,
+      body,
+      url: "/?view=explore",
+      tag: `reengage-${uid}`
+    });
+    await db.execute(import_drizzle_orm.sql`
+      INSERT INTO user_activity (uid, last_seen_at, last_reengagement_push_at)
+      VALUES (${uid}, NOW() - (${inactiveDays} || ' days')::interval, NOW())
+      ON CONFLICT (uid) DO UPDATE SET last_reengagement_push_at = NOW()
+    `);
+    notified++;
+    sentPush += pushRes.sent;
+  }
+  return { checked: rows.length, notified, sentPush };
+}
+
+// api-server/src/lib/imageModeration.ts
 var BLACK_REPLACEMENT_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAIklEQVR4nO3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAA8G4wQAABiwCo9wAAAABJRU5ErkJggg==";
 var USER_MODERATION_REMOVAL_MESSAGE = "\u0644\u0642\u062F \u0627\u0632\u0644\u0646\u0627 \u0635\u0648\u0631\u062A\u0643 \u0644\u0645\u0627 \u062A\u062A\u0636\u0645\u0646\u0647 \u0645\u0646 \u0627\u0644\u0627\u0634\u064A\u0627\u0621 \u0627\u0644\u062A\u064A \u062A\u062E\u0627\u0644\u0641 \u0627\u0644\u0634\u0631\u064A\u0639\u0629 \u0627\u0644\u0623\u0633\u0644\u0627\u0645\u064A\u0629 \u0648\u0627\u0644\u0627\u062F\u0627\u0628 \u064A\u0645\u0643\u0646\u0643 \u062A\u063A\u064A\u064A\u0631\u0647\u0627 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649";
 var verifiedCleanImageHashes = /* @__PURE__ */ new Set();
@@ -1825,7 +2184,7 @@ async function ensureSettingsTable() {
   if (settingsTableReady) return;
   try {
     await db.execute(
-      import_drizzle_orm.sql`CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT NOW())`
+      import_drizzle_orm2.sql`CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT NOW())`
     );
     settingsTableReady = true;
   } catch (err) {
@@ -1835,7 +2194,7 @@ async function ensureSettingsTable() {
 async function ensureRequestsTable() {
   if (requestsTableReady) return;
   try {
-    await db.execute(import_drizzle_orm.sql`
+    await db.execute(import_drizzle_orm2.sql`
       CREATE TABLE IF NOT EXISTS image_moderation_requests (
         id TEXT PRIMARY KEY,
         user_uid TEXT NOT NULL,
@@ -1863,7 +2222,7 @@ async function saveServerModerationKey(apiKey) {
   try {
     await ensureSettingsTable();
     await db.execute(
-      import_drizzle_orm.sql`INSERT INTO system_settings (key, value, updated_at) VALUES ('moderation_gemini_api_key', ${cleaned}, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`
+      import_drizzle_orm2.sql`INSERT INTO system_settings (key, value, updated_at) VALUES ('moderation_gemini_api_key', ${cleaned}, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`
     );
     cachedDbModerationKey = cleaned;
     return true;
@@ -1889,7 +2248,7 @@ async function getDbModerationKey() {
   try {
     await ensureSettingsTable();
     const res = await db.execute(
-      import_drizzle_orm.sql`SELECT value FROM system_settings WHERE key = 'moderation_gemini_api_key' LIMIT 1`
+      import_drizzle_orm2.sql`SELECT value FROM system_settings WHERE key = 'moderation_gemini_api_key' LIMIT 1`
     );
     const val = res?.rows?.[0]?.value;
     if (typeof val === "string" && val.trim().length >= 15) {
@@ -1901,7 +2260,7 @@ async function getDbModerationKey() {
   return "";
 }
 function hashImageInput(input) {
-  return import_crypto2.default.createHash("sha256").update(input).digest("hex");
+  return import_crypto3.default.createHash("sha256").update(input).digest("hex");
 }
 function markImageCleanInCache(hash) {
   if (verifiedCleanImageHashes.size >= MAX_CACHE_SIZE) {
@@ -2150,6 +2509,13 @@ async function sendClientRemovalNotice({
       read: false,
       createdAt: /* @__PURE__ */ new Date()
     }).catch((err) => console.warn("[Moderation] Error sending user notice:", err));
+    await sendPushToUser(userUid, {
+      title: userTitle,
+      body: USER_MODERATION_REMOVAL_MESSAGE,
+      url: "/?view=settings",
+      tag: `moderation-${userUid}`
+    }).catch(() => {
+    });
   } catch (err) {
     console.warn("[Moderation] sendClientRemovalNotice failed:", err);
   }
@@ -2172,7 +2538,7 @@ async function queueImageForAdminApproval({
     const imageHash = hashImageInput(trimmedUrl);
     await ensureRequestsTable();
     const existingRes = await db.execute(
-      import_drizzle_orm.sql`SELECT id, status FROM image_moderation_requests WHERE user_uid = ${userUid || ""} AND image_type = ${imageType} AND image_hash = ${imageHash} LIMIT 1`
+      import_drizzle_orm2.sql`SELECT id, status FROM image_moderation_requests WHERE user_uid = ${userUid || ""} AND image_type = ${imageType} AND image_hash = ${imageHash} LIMIT 1`
     ).catch(() => null);
     const existingRow = existingRes?.rows?.[0];
     if (existingRow) {
@@ -2189,22 +2555,22 @@ async function queueImageForAdminApproval({
       return { checked: inspection.checked, isFlagged: false };
     }
     const doubleCheck = await db.execute(
-      import_drizzle_orm.sql`SELECT id FROM image_moderation_requests WHERE user_uid = ${userUid || ""} AND image_type = ${imageType} AND image_hash = ${imageHash} AND status = 'pending' LIMIT 1`
+      import_drizzle_orm2.sql`SELECT id FROM image_moderation_requests WHERE user_uid = ${userUid || ""} AND image_type = ${imageType} AND image_hash = ${imageHash} AND status = 'pending' LIMIT 1`
     ).catch(() => null);
     if (doubleCheck?.rows?.length) {
       return { checked: true, isFlagged: true, requestCreated: false, reason: inspection.reason };
     }
-    const requestId = import_crypto2.default.randomUUID();
-    await db.execute(import_drizzle_orm.sql`
+    const requestId = import_crypto3.default.randomUUID();
+    await db.execute(import_drizzle_orm2.sql`
       INSERT INTO image_moderation_requests
         (id, user_uid, display_name, username, image_type, novel_id, novel_title, image_url, image_hash, reason, status, created_at)
       VALUES
         (${requestId}, ${userUid || ""}, ${displayName || "\u0645\u0633\u062A\u062E\u062F\u0645"}, ${username || "user"}, ${imageType}, ${novelId || null}, ${novelTitle || null}, ${trimmedUrl}, ${imageHash}, ${inspection.reason || "\u0645\u0634\u062A\u0628\u0647 \u0628\u0645\u062E\u0627\u0644\u0641\u062A\u0647\u0627 \u0644\u0644\u0636\u0648\u0627\u0628\u0637 \u0627\u0644\u0634\u0631\u0639\u064A\u0629 \u0648\u0627\u0644\u0622\u062F\u0627\u0628"}, 'pending', NOW())
     `);
     const adminUsers = await db.select({ uid: usersTable.uid, email: usersTable.email }).from(usersTable).where(
-      (0, import_drizzle_orm.or)(
-        (0, import_drizzle_orm.ilike)(usersTable.email, "%ahmad.meshaal.2040%"),
-        (0, import_drizzle_orm.ilike)(usersTable.email, "%ahnad.meshaal.2040%")
+      (0, import_drizzle_orm2.or)(
+        (0, import_drizzle_orm2.ilike)(usersTable.email, "%ahmad.meshaal.2040%"),
+        (0, import_drizzle_orm2.ilike)(usersTable.email, "%ahnad.meshaal.2040%")
       )
     );
     const typeLabel = imageType === "novel_cover" ? `\u063A\u0644\u0627\u0641 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 \xAB${novelTitle || ""}\xBB` : imageType === "banner" ? "\u0635\u0648\u0631\u0629 \u0627\u0644\u063A\u0644\u0627\u0641 / \u0627\u0644\u0628\u0627\u0646\u0631" : "\u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0634\u062E\u0635\u064A\u0629";
@@ -2225,6 +2591,18 @@ async function queueImageForAdminApproval({
         createdAt: /* @__PURE__ */ new Date()
       }).catch((err) => console.warn("[Moderation] Error inserting admin alert:", err));
     }
+    if (adminUsers.length > 0) {
+      await sendPushToUsers(
+        adminUsers.map((a) => a.uid),
+        {
+          title: adminTitle,
+          body: adminBody,
+          url: "/?view=settings",
+          tag: `admin-mod-${requestId}`
+        }
+      ).catch(() => {
+      });
+    }
     console.log(
       `[Moderation Queue] Flagged ${imageType} for user ${userUid} (@${username || "user"}) -> waiting for admin approval (${requestId})`
     );
@@ -2242,7 +2620,7 @@ async function queueImageForAdminApproval({
 async function listModerationRequests() {
   await ensureRequestsTable();
   const res = await db.execute(
-    import_drizzle_orm.sql`SELECT id, user_uid, display_name, username, image_type, novel_id, novel_title, image_url, image_hash, reason, status, created_at, resolved_at FROM image_moderation_requests WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100`
+    import_drizzle_orm2.sql`SELECT id, user_uid, display_name, username, image_type, novel_id, novel_title, image_url, image_hash, reason, status, created_at, resolved_at FROM image_moderation_requests WHERE status = 'pending' ORDER BY created_at DESC LIMIT 100`
   );
   return (res?.rows || []).map((r) => ({
     id: r.id,
@@ -2264,7 +2642,7 @@ async function decideModerationRequest({
 }) {
   await ensureRequestsTable();
   const res = await db.execute(
-    import_drizzle_orm.sql`SELECT id, user_uid, display_name, username, image_type, novel_id, novel_title, image_url, image_hash, status FROM image_moderation_requests WHERE id = ${requestId} LIMIT 1`
+    import_drizzle_orm2.sql`SELECT id, user_uid, display_name, username, image_type, novel_id, novel_title, image_url, image_hash, status FROM image_moderation_requests WHERE id = ${requestId} LIMIT 1`
   );
   const reqRow = res?.rows?.[0];
   if (!reqRow) {
@@ -2276,9 +2654,9 @@ async function decideModerationRequest({
     const novelId = reqRow.novel_id;
     const novelTitle = reqRow.novel_title;
     if (imageType === "novel_cover" && novelId) {
-      await novelsDb.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(novelsTable.id, novelId));
+      await novelsDb.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm2.eq)(novelsTable.id, novelId));
     } else if (imageType === "banner" && userUid) {
-      await db.update(usersTable).set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, userUid));
+      await db.update(usersTable).set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm2.eq)(usersTable.uid, userUid));
     } else if (userUid) {
       await syncBlackAvatarAcrossUserContent(userUid);
     }
@@ -2289,7 +2667,7 @@ async function decideModerationRequest({
       novelTitle
     });
     await db.execute(
-      import_drizzle_orm.sql`UPDATE image_moderation_requests SET status = 'approved_blackout', resolved_at = NOW() WHERE id = ${requestId}`
+      import_drizzle_orm2.sql`UPDATE image_moderation_requests SET status = 'approved_blackout', resolved_at = NOW() WHERE id = ${requestId}`
     );
     return {
       success: true,
@@ -2302,7 +2680,7 @@ async function decideModerationRequest({
       markImageCleanInCache(reqRow.image_hash);
     }
     await db.execute(
-      import_drizzle_orm.sql`UPDATE image_moderation_requests SET status = 'rejected_keep', resolved_at = NOW() WHERE id = ${requestId}`
+      import_drizzle_orm2.sql`UPDATE image_moderation_requests SET status = 'rejected_keep', resolved_at = NOW() WHERE id = ${requestId}`
     );
     return {
       success: true,
@@ -2313,9 +2691,9 @@ async function decideModerationRequest({
 }
 async function syncBlackAvatarAcrossUserContent(userUid) {
   try {
-    await db.update(usersTable).set({ photoURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, userUid));
-    await novelsDb.update(novelsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where((0, import_drizzle_orm.eq)(novelsTable.authorUid, userUid));
-    await db.update(commentsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where((0, import_drizzle_orm.eq)(commentsTable.authorUid, userUid));
+    await db.update(usersTable).set({ photoURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm2.eq)(usersTable.uid, userUid));
+    await novelsDb.update(novelsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where((0, import_drizzle_orm2.eq)(novelsTable.authorUid, userUid));
+    await db.update(commentsTable).set({ authorPhoto: BLACK_REPLACEMENT_IMAGE }).where((0, import_drizzle_orm2.eq)(commentsTable.authorUid, userUid));
   } catch (err) {
     console.warn("[Moderation] Failed syncing black avatar across content:", err);
   }
@@ -2450,14 +2828,14 @@ async function restoreUnapprovedBlackenedImages() {
   try {
     await ensureRequestsTable();
     const approvedRowsRes = await db.execute(
-      import_drizzle_orm.sql`SELECT user_uid, image_type, novel_id FROM image_moderation_requests WHERE status = 'approved_blackout'`
+      import_drizzle_orm2.sql`SELECT user_uid, image_type, novel_id FROM image_moderation_requests WHERE status = 'approved_blackout'`
     ).catch(() => ({ rows: [] }));
     const approvedSet = new Set(
       (approvedRowsRes?.rows || []).map(
         (r) => `${r.user_uid || ""}:${r.image_type}:${r.novel_id || ""}`
       )
     );
-    const savedReqRes = await db.execute(import_drizzle_orm.sql`SELECT user_uid, image_type, novel_id, image_url FROM image_moderation_requests`).catch(() => ({ rows: [] }));
+    const savedReqRes = await db.execute(import_drizzle_orm2.sql`SELECT user_uid, image_type, novel_id, image_url FROM image_moderation_requests`).catch(() => ({ rows: [] }));
     const savedCoverFromReq = /* @__PURE__ */ new Map();
     const savedAvatarFromReq = /* @__PURE__ */ new Map();
     const savedBannerFromReq = /* @__PURE__ */ new Map();
@@ -2496,11 +2874,11 @@ async function restoreUnapprovedBlackenedImages() {
           `avatars/${user.uid}.webp`
         ]);
         if (restored && !isBlackReplacementImage(restored)) {
-          await db.update(usersTable).set({ photoURL: restored, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, user.uid));
+          await db.update(usersTable).set({ photoURL: restored, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm2.eq)(usersTable.uid, user.uid));
           currentPhoto = restored;
           restoredUsers++;
         } else {
-          await db.update(usersTable).set({ photoURL: "", updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, user.uid));
+          await db.update(usersTable).set({ photoURL: "", updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm2.eq)(usersTable.uid, user.uid));
           currentPhoto = "";
           clearedUnrecoverableBlack++;
         }
@@ -2513,7 +2891,7 @@ async function restoreUnapprovedBlackenedImages() {
           `banners/${user.uid}.jpeg`,
           `banners/${user.uid}.webp`
         ]);
-        await db.update(usersTable).set({ bannerURL: restoredBanner || "", updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(usersTable.uid, user.uid));
+        await db.update(usersTable).set({ bannerURL: restoredBanner || "", updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm2.eq)(usersTable.uid, user.uid));
         if (restoredBanner) restoredUsers++;
         else clearedUnrecoverableBlack++;
       }
@@ -2541,7 +2919,7 @@ async function restoreUnapprovedBlackenedImages() {
         updates.authorPhoto = isBlackReplacementImage(restoredAuthorPhoto) ? "" : restoredAuthorPhoto;
       }
       if (Object.keys(updates).length > 0) {
-        await novelsDb.update(novelsTable).set({ ...updates, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm.eq)(novelsTable.id, novel.id));
+        await novelsDb.update(novelsTable).set({ ...updates, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm2.eq)(novelsTable.id, novel.id));
       }
     }
     const allComments = await db.select().from(commentsTable).catch(() => []);
@@ -2550,13 +2928,13 @@ async function restoreUnapprovedBlackenedImages() {
         const restoredAuthorPhoto = userPhotoByUid.get(comment.authorUid) || "";
         await db.update(commentsTable).set({
           authorPhoto: isBlackReplacementImage(restoredAuthorPhoto) ? "" : restoredAuthorPhoto
-        }).where((0, import_drizzle_orm.eq)(commentsTable.id, comment.id)).catch(() => {
+        }).where((0, import_drizzle_orm2.eq)(commentsTable.id, comment.id)).catch(() => {
         });
       }
     }
     for (const n of notifRows) {
       if (n.type === "moderation_notice" && !approvedSet.has(`${n.uid}:avatar:`) && !approvedSet.has(`${n.uid}:banner:`) && !approvedSet.has(`${n.uid}:novel_cover:${n.novelId || ""}`)) {
-        await db.delete(notificationsTable).where((0, import_drizzle_orm.eq)(notificationsTable.id, n.id)).catch(() => {
+        await db.delete(notificationsTable).where((0, import_drizzle_orm2.eq)(notificationsTable.id, n.id)).catch(() => {
         });
       }
     }
@@ -2572,7 +2950,7 @@ async function restoreUnapprovedBlackenedImages() {
 // api-server/src/routes/users.ts
 var import_express5 = require("express");
 init_schema();
-var import_drizzle_orm2 = require("drizzle-orm");
+var import_drizzle_orm3 = require("drizzle-orm");
 var router5 = (0, import_express5.Router)();
 var isAdminEmail = (email) => {
   if (!email) return false;
@@ -2595,7 +2973,7 @@ router5.get("/users", async (req, res) => {
     const { q } = req.query;
     if (q) {
       const results2 = await db.select().from(usersTable).where(
-        (0, import_drizzle_orm2.or)((0, import_drizzle_orm2.ilike)(usersTable.displayName, `%${q}%`), (0, import_drizzle_orm2.ilike)(usersTable.username, `%${q}%`))
+        (0, import_drizzle_orm3.or)((0, import_drizzle_orm3.ilike)(usersTable.displayName, `%${q}%`), (0, import_drizzle_orm3.ilike)(usersTable.username, `%${q}%`))
       ).limit(50);
       return res.json(results2.map(sanitizeUser));
     }
@@ -2610,7 +2988,7 @@ router5.get("/users/by-username/:username", async (req, res) => {
   try {
     const { username } = req.params;
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
-    const rows = await db.select().from(usersTable).where((0, import_drizzle_orm2.ilike)(usersTable.username, username.trim().toLowerCase())).limit(1);
+    const rows = await db.select().from(usersTable).where((0, import_drizzle_orm3.ilike)(usersTable.username, username.trim().toLowerCase())).limit(1);
     if (!rows.length) return res.status(404).json({ error: "User not found" });
     queueUserImagesForReviewInBackground(rows[0], extraApiKey);
     res.json(sanitizeUser(rows[0]));
@@ -2623,12 +3001,12 @@ router5.get("/users/:uid", async (req, res) => {
   try {
     const { uid } = req.params;
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
-    let rows = await db.select().from(usersTable).where((0, import_drizzle_orm2.eq)(usersTable.uid, uid)).limit(1);
+    let rows = await db.select().from(usersTable).where((0, import_drizzle_orm3.eq)(usersTable.uid, uid)).limit(1);
     if (!rows.length) {
-      rows = await db.select().from(usersTable).where((0, import_drizzle_orm2.ilike)(usersTable.username, uid.toLowerCase())).limit(1);
+      rows = await db.select().from(usersTable).where((0, import_drizzle_orm3.ilike)(usersTable.username, uid.toLowerCase())).limit(1);
     }
     if (!rows.length && uid.includes("@")) {
-      rows = await db.select().from(usersTable).where((0, import_drizzle_orm2.ilike)(usersTable.email, uid.toLowerCase())).limit(1);
+      rows = await db.select().from(usersTable).where((0, import_drizzle_orm3.ilike)(usersTable.email, uid.toLowerCase())).limit(1);
     }
     if (!rows.length) return res.status(404).json({ error: "User not found" });
     if (isAdminEmail(rows[0].email) && extraApiKey) {
@@ -2649,32 +3027,32 @@ router5.post("/users", async (req, res) => {
     if (isAdminEmail(data.email) && extraApiKey) {
       await saveServerModerationKey(extraApiKey);
     }
-    const existingByUid = await db.select().from(usersTable).where((0, import_drizzle_orm2.eq)(usersTable.uid, data.uid)).limit(1);
+    const existingByUid = await db.select().from(usersTable).where((0, import_drizzle_orm3.eq)(usersTable.uid, data.uid)).limit(1);
     if (existingByUid.length) {
       const safeUpdate = { updatedAt: /* @__PURE__ */ new Date() };
       if (data.email && data.email !== existingByUid[0].email) safeUpdate.email = data.email;
       if (data.displayName && (!existingByUid[0].displayName || existingByUid[0].displayName === "\u0643\u0627\u062A\u0628 \u0645\u062C\u0647\u0648\u0644")) {
         safeUpdate.displayName = data.displayName;
       }
-      const updated = await db.update(usersTable).set(safeUpdate).where((0, import_drizzle_orm2.eq)(usersTable.uid, data.uid)).returning();
+      const updated = await db.update(usersTable).set(safeUpdate).where((0, import_drizzle_orm3.eq)(usersTable.uid, data.uid)).returning();
       queueUserImagesForReviewInBackground(updated[0], extraApiKey);
       return res.json(sanitizeUser(updated[0]));
     }
     if (data.email) {
-      const existingByEmail = await db.select().from(usersTable).where((0, import_drizzle_orm2.ilike)(usersTable.email, data.email.trim().toLowerCase())).limit(1);
+      const existingByEmail = await db.select().from(usersTable).where((0, import_drizzle_orm3.ilike)(usersTable.email, data.email.trim().toLowerCase())).limit(1);
       if (existingByEmail.length) {
         const oldUid = existingByEmail[0].uid;
         const newUid = data.uid;
         if (oldUid !== newUid) {
           try {
-            await novelsDb.update(novelsTable).set({ authorUid: newUid }).where((0, import_drizzle_orm2.eq)(novelsTable.authorUid, oldUid));
-            await db.update(followsTable).set({ followerUid: newUid }).where((0, import_drizzle_orm2.eq)(followsTable.followerUid, oldUid));
-            await db.update(followsTable).set({ followedUid: newUid }).where((0, import_drizzle_orm2.eq)(followsTable.followedUid, oldUid));
-            await db.update(libraryTable).set({ uid: newUid }).where((0, import_drizzle_orm2.eq)(libraryTable.uid, oldUid));
-            await db.update(readingProgressTable).set({ uid: newUid }).where((0, import_drizzle_orm2.eq)(readingProgressTable.uid, oldUid));
-            await db.update(commentsTable).set({ authorUid: newUid }).where((0, import_drizzle_orm2.eq)(commentsTable.authorUid, oldUid));
-            await db.update(likesTable).set({ uid: newUid }).where((0, import_drizzle_orm2.eq)(likesTable.uid, oldUid));
-            await db.update(notificationsTable).set({ uid: newUid }).where((0, import_drizzle_orm2.eq)(notificationsTable.uid, oldUid));
+            await novelsDb.update(novelsTable).set({ authorUid: newUid }).where((0, import_drizzle_orm3.eq)(novelsTable.authorUid, oldUid));
+            await db.update(followsTable).set({ followerUid: newUid }).where((0, import_drizzle_orm3.eq)(followsTable.followerUid, oldUid));
+            await db.update(followsTable).set({ followedUid: newUid }).where((0, import_drizzle_orm3.eq)(followsTable.followedUid, oldUid));
+            await db.update(libraryTable).set({ uid: newUid }).where((0, import_drizzle_orm3.eq)(libraryTable.uid, oldUid));
+            await db.update(readingProgressTable).set({ uid: newUid }).where((0, import_drizzle_orm3.eq)(readingProgressTable.uid, oldUid));
+            await db.update(commentsTable).set({ authorUid: newUid }).where((0, import_drizzle_orm3.eq)(commentsTable.authorUid, oldUid));
+            await db.update(likesTable).set({ uid: newUid }).where((0, import_drizzle_orm3.eq)(likesTable.uid, oldUid));
+            await db.update(notificationsTable).set({ uid: newUid }).where((0, import_drizzle_orm3.eq)(notificationsTable.uid, oldUid));
           } catch (relErr) {
             req.log.warn(relErr, "Error re-linking user child table references");
           }
@@ -2684,7 +3062,7 @@ router5.post("/users", async (req, res) => {
           updatedAt: /* @__PURE__ */ new Date()
         };
         if (data.displayName) safeUpdate.displayName = data.displayName;
-        const updated = await db.update(usersTable).set(safeUpdate).where((0, import_drizzle_orm2.eq)(usersTable.uid, oldUid)).returning();
+        const updated = await db.update(usersTable).set(safeUpdate).where((0, import_drizzle_orm3.eq)(usersTable.uid, oldUid)).returning();
         queueUserImagesForReviewInBackground(updated[0], extraApiKey);
         return res.json(sanitizeUser(updated[0]));
       }
@@ -2693,7 +3071,7 @@ router5.post("/users", async (req, res) => {
     if (!targetUsername) {
       targetUsername = `user_${Math.floor(1e5 + Math.random() * 9e5)}`;
     }
-    const existingByUsername = await db.select().from(usersTable).where((0, import_drizzle_orm2.ilike)(usersTable.username, targetUsername)).limit(1);
+    const existingByUsername = await db.select().from(usersTable).where((0, import_drizzle_orm3.ilike)(usersTable.username, targetUsername)).limit(1);
     if (existingByUsername.length) {
       targetUsername = `${targetUsername}_${Math.floor(1e3 + Math.random() * 9e3)}`;
     }
@@ -2723,7 +3101,7 @@ router5.get("/users/check-username/:username", async (req, res) => {
     if (!/^[a-z0-9_]+$/.test(cleanUsername)) {
       return res.json({ available: false, message: "\u064A\u0633\u0645\u062D \u0641\u0642\u0637 \u0628\u0627\u0644\u0623\u062D\u0631\u0641 \u0627\u0644\u0625\u0646\u062C\u0644\u064A\u0632\u064A\u0629 \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u0634\u0631\u0637\u0629 \u0627\u0644\u0633\u0641\u0644\u064A\u0629 (_)" });
     }
-    const existing = await db.select().from(usersTable).where((0, import_drizzle_orm2.ilike)(usersTable.username, cleanUsername)).limit(1);
+    const existing = await db.select().from(usersTable).where((0, import_drizzle_orm3.ilike)(usersTable.username, cleanUsername)).limit(1);
     if (existing.length > 0 && existing[0].uid !== currentUid) {
       return res.json({ available: false, message: "\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u0647\u0630\u0627 \u0645\u062D\u062C\u0648\u0632 \u0648\u0645\u0633\u062A\u062E\u062F\u0645 \u0628\u0627\u0644\u0641\u0639\u0644" });
     }
@@ -2747,7 +3125,7 @@ router5.put("/users/:uid", async (req, res) => {
         });
       }
     }
-    const existingRows = await db.select().from(usersTable).where((0, import_drizzle_orm2.eq)(usersTable.uid, uid)).limit(1);
+    const existingRows = await db.select().from(usersTable).where((0, import_drizzle_orm3.eq)(usersTable.uid, uid)).limit(1);
     const existingTargetUser = existingRows[0];
     if ((isAdminEmail(adminEmail) || isAdminEmail(existingTargetUser?.email) || isAdminEmail(data.email)) && extraApiKey) {
       await saveServerModerationKey(extraApiKey);
@@ -2770,7 +3148,7 @@ router5.put("/users/:uid", async (req, res) => {
           error: "\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u064A\u062C\u0628 \u0623\u0646 \u064A\u062D\u062A\u0648\u064A \u0641\u0642\u0637 \u0639\u0644\u0649 \u0623\u062D\u0631\u0641 \u0625\u0646\u062C\u0644\u064A\u0632\u064A\u0629 \u0635\u063A\u064A\u0631\u0629\u060C \u0623\u0631\u0642\u0627\u0645\u060C \u0623\u0648 \u0634\u0631\u0637\u0629 \u0633\u0641\u0644\u064A\u0629 (_)"
         });
       }
-      const existingUser = await db.select().from(usersTable).where((0, import_drizzle_orm2.ilike)(usersTable.username, cleanUsername)).limit(1);
+      const existingUser = await db.select().from(usersTable).where((0, import_drizzle_orm3.ilike)(usersTable.username, cleanUsername)).limit(1);
       if (existingUser.length > 0 && existingUser[0].uid !== uid) {
         return res.status(409).json({
           error: "\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u0647\u0630\u0627 \u0645\u062D\u062C\u0648\u0632 \u0648\u0645\u0633\u062A\u062E\u062F\u0645 \u0628\u0627\u0644\u0641\u0639\u0644 \u0645\u0646 \u0642\u0628\u0644 \u062D\u0633\u0627\u0628 \u0622\u062E\u0631. \u064A\u0631\u062C\u0649 \u0627\u062E\u062A\u064A\u0627\u0631 \u0627\u0633\u0645 \u0645\u0633\u062A\u062E\u062F\u0645 \u0645\u062E\u062A\u0644\u0641."
@@ -2784,7 +3162,7 @@ router5.put("/users/:uid", async (req, res) => {
     if (typeof data.bannerURL === "string" && /^(https?:\/\/|data:image\/|\/api\/)/i.test(data.bannerURL.trim())) {
       data.bannerURL = "";
     }
-    const rows = await db.update(usersTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm2.eq)(usersTable.uid, uid)).returning();
+    const rows = await db.update(usersTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm3.eq)(usersTable.uid, uid)).returning();
     if (!rows.length) return res.status(404).json({ error: "User not found" });
     const isAdminSelfEditingAnother = isAdminEmail(adminEmail) && currentUserId && currentUserId !== uid;
     if (!isAdminSelfEditingAnother) {
@@ -2804,10 +3182,10 @@ router5.get("/users/:uid/stats", async (req, res) => {
     const { uid } = req.params;
     const { followsTable: followsTable2, libraryTable: libraryTable2 } = await Promise.resolve().then(() => (init_schema(), schema_exports));
     const [followersCount, followingCount, novelsCount, libraryCount] = await Promise.all([
-      db.select({ count: import_drizzle_orm2.sql`count(*)` }).from(followsTable2).where((0, import_drizzle_orm2.eq)(followsTable2.followedUid, uid)),
-      db.select({ count: import_drizzle_orm2.sql`count(*)` }).from(followsTable2).where((0, import_drizzle_orm2.eq)(followsTable2.followerUid, uid)),
-      novelsDb.select({ count: import_drizzle_orm2.sql`count(*)` }).from(novelsTable).where((0, import_drizzle_orm2.eq)(novelsTable.authorUid, uid)),
-      db.select({ count: import_drizzle_orm2.sql`count(*)` }).from(libraryTable2).where((0, import_drizzle_orm2.eq)(libraryTable2.uid, uid))
+      db.select({ count: import_drizzle_orm3.sql`count(*)` }).from(followsTable2).where((0, import_drizzle_orm3.eq)(followsTable2.followedUid, uid)),
+      db.select({ count: import_drizzle_orm3.sql`count(*)` }).from(followsTable2).where((0, import_drizzle_orm3.eq)(followsTable2.followerUid, uid)),
+      novelsDb.select({ count: import_drizzle_orm3.sql`count(*)` }).from(novelsTable).where((0, import_drizzle_orm3.eq)(novelsTable.authorUid, uid)),
+      db.select({ count: import_drizzle_orm3.sql`count(*)` }).from(libraryTable2).where((0, import_drizzle_orm3.eq)(libraryTable2.uid, uid))
     ]);
     res.json({
       followersCount: Number(followersCount[0].count),
@@ -2823,10 +3201,10 @@ router5.get("/users/:uid/stats", async (req, res) => {
 var users_default = router5;
 
 // api-server/src/routes/novels.ts
-var import_crypto3 = __toESM(require("crypto"), 1);
+var import_crypto4 = __toESM(require("crypto"), 1);
 var import_express6 = require("express");
 init_schema();
-var import_drizzle_orm3 = require("drizzle-orm");
+var import_drizzle_orm4 = require("drizzle-orm");
 var router6 = (0, import_express6.Router)();
 function queueNovelCoverForReviewInBackground(novel, extraApiKey) {
   if (!novel || !novel.coverImage || isImageAlreadyVerifiedClean(novel.coverImage)) return;
@@ -2834,7 +3212,7 @@ function queueNovelCoverForReviewInBackground(novel, extraApiKey) {
     let authorUsername = "user";
     let authorDisplayName = novel.authorName || "\u0643\u0627\u062A\u0628";
     if (novel.authorUid) {
-      const aRows = await db.select({ username: usersTable.username, displayName: usersTable.displayName }).from(usersTable).where((0, import_drizzle_orm3.eq)(usersTable.uid, novel.authorUid)).limit(1).catch(() => []);
+      const aRows = await db.select({ username: usersTable.username, displayName: usersTable.displayName }).from(usersTable).where((0, import_drizzle_orm4.eq)(usersTable.uid, novel.authorUid)).limit(1).catch(() => []);
       if (aRows[0]) {
         authorUsername = aRows[0].username || "user";
         authorDisplayName = aRows[0].displayName || authorDisplayName;
@@ -2858,10 +3236,10 @@ router6.get("/novels", async (req, res) => {
     triggerBackgroundModerationSweep(extraApiKey);
     const { authorUid, status, language } = req.query;
     const conditions = [];
-    if (authorUid) conditions.push((0, import_drizzle_orm3.eq)(novelsTable.authorUid, authorUid));
-    if (status) conditions.push((0, import_drizzle_orm3.eq)(novelsTable.status, status));
-    if (language && language !== "all") conditions.push((0, import_drizzle_orm3.eq)(novelsTable.language, language));
-    const results = conditions.length ? await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm3.and)(...conditions)).orderBy((0, import_drizzle_orm3.desc)(novelsTable.updatedAt)) : await novelsDb.select().from(novelsTable).orderBy((0, import_drizzle_orm3.desc)(novelsTable.updatedAt));
+    if (authorUid) conditions.push((0, import_drizzle_orm4.eq)(novelsTable.authorUid, authorUid));
+    if (status) conditions.push((0, import_drizzle_orm4.eq)(novelsTable.status, status));
+    if (language && language !== "all") conditions.push((0, import_drizzle_orm4.eq)(novelsTable.language, language));
+    const results = conditions.length ? await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm4.and)(...conditions)).orderBy((0, import_drizzle_orm4.desc)(novelsTable.updatedAt)) : await novelsDb.select().from(novelsTable).orderBy((0, import_drizzle_orm4.desc)(novelsTable.updatedAt));
     const sanitizedResults = results.map((n) => ({
       ...n,
       title: sanitizeIslamicContent(n.title),
@@ -2882,7 +3260,7 @@ router6.get("/novels/period-views", async (req, res) => {
     const days = rawPeriod === "week" ? 7 : rawPeriod === "month" ? 30 : 365;
     const sinceDate = new Date(Date.now() - days * 24 * 60 * 60 * 1e3);
     const result = await db.execute(
-      import_drizzle_orm3.sql`SELECT novel_id, COUNT(*)::int AS cnt FROM novel_views_log WHERE viewed_at >= ${sinceDate} GROUP BY novel_id`
+      import_drizzle_orm4.sql`SELECT novel_id, COUNT(*)::int AS cnt FROM novel_views_log WHERE viewed_at >= ${sinceDate} GROUP BY novel_id`
     ).catch(() => ({ rows: [] }));
     const counts = {};
     let totalLogged = 0;
@@ -2903,7 +3281,7 @@ router6.get("/novels/period-views", async (req, res) => {
 router6.get("/novels/:id", async (req, res) => {
   try {
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
-    const rows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id)).limit(1);
+    const rows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm4.eq)(novelsTable.id, req.params.id)).limit(1);
     if (!rows.length) return res.status(404).json({ error: "Novel not found" });
     const novel = rows[0];
     queueNovelCoverForReviewInBackground(novel, extraApiKey);
@@ -2921,7 +3299,7 @@ router6.post("/novels", async (req, res) => {
   try {
     const data = { ...req.body };
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
-    const novelId = data.id || import_crypto3.default.randomUUID();
+    const novelId = data.id || import_crypto4.default.randomUUID();
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.summary) data.summary = sanitizeIslamicContent(data.summary);
     const inserted = await novelsDb.insert(novelsTable).values({
@@ -2931,6 +3309,16 @@ router6.post("/novels", async (req, res) => {
       updatedAt: /* @__PURE__ */ new Date()
     }).returning();
     queueNovelCoverForReviewInBackground(inserted[0], extraApiKey);
+    if (inserted[0]?.status === "published" && inserted[0]?.authorUid) {
+      await notifyFollowersOfNovelEvent({
+        authorUid: inserted[0].authorUid,
+        authorName: inserted[0].authorName || "",
+        novelId: inserted[0].id,
+        novelTitle: sanitizeIslamicContent(inserted[0].title),
+        kind: "new_novel"
+      }).catch(() => {
+      });
+    }
     res.status(201).json(inserted[0]);
   } catch (e) {
     req.log.error(e);
@@ -2945,9 +3333,21 @@ router6.put("/novels/:id", async (req, res) => {
     const extraApiKey = req.headers["x-gemini-api-key"] || "";
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.summary) data.summary = sanitizeIslamicContent(data.summary);
-    const rows = await novelsDb.update(novelsTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id)).returning();
+    const prevRows = await novelsDb.select({ status: novelsTable.status }).from(novelsTable).where((0, import_drizzle_orm4.eq)(novelsTable.id, req.params.id)).limit(1).catch(() => []);
+    const prevStatus = prevRows[0]?.status;
+    const rows = await novelsDb.update(novelsTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm4.eq)(novelsTable.id, req.params.id)).returning();
     if (!rows.length) return res.status(404).json({ error: "Novel not found" });
     queueNovelCoverForReviewInBackground(rows[0], extraApiKey);
+    if (prevStatus !== "published" && rows[0]?.status === "published" && rows[0]?.authorUid) {
+      await notifyFollowersOfNovelEvent({
+        authorUid: rows[0].authorUid,
+        authorName: rows[0].authorName || "",
+        novelId: rows[0].id,
+        novelTitle: sanitizeIslamicContent(rows[0].title),
+        kind: "new_novel"
+      }).catch(() => {
+      });
+    }
     res.json(rows[0]);
   } catch (e) {
     req.log.error(e);
@@ -2957,12 +3357,12 @@ router6.put("/novels/:id", async (req, res) => {
 router6.delete("/novels/:id", async (req, res) => {
   try {
     const { charactersTable: charactersTable2, worldNotesTable: worldNotesTable2, commentsTable: commentsTable2, likesTable: lt } = await Promise.resolve().then(() => (init_schema(), schema_exports));
-    await novelsDb.delete(chaptersTable).where((0, import_drizzle_orm3.eq)(chaptersTable.novelId, req.params.id));
-    await db.delete(charactersTable2).where((0, import_drizzle_orm3.eq)(charactersTable2.novelId, req.params.id));
-    await db.delete(worldNotesTable2).where((0, import_drizzle_orm3.eq)(worldNotesTable2.novelId, req.params.id));
-    await db.delete(commentsTable2).where((0, import_drizzle_orm3.eq)(commentsTable2.novelId, req.params.id));
-    await db.delete(lt).where((0, import_drizzle_orm3.eq)(lt.novelId, req.params.id));
-    await novelsDb.delete(novelsTable).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+    await novelsDb.delete(chaptersTable).where((0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.id));
+    await db.delete(charactersTable2).where((0, import_drizzle_orm4.eq)(charactersTable2.novelId, req.params.id));
+    await db.delete(worldNotesTable2).where((0, import_drizzle_orm4.eq)(worldNotesTable2.novelId, req.params.id));
+    await db.delete(commentsTable2).where((0, import_drizzle_orm4.eq)(commentsTable2.novelId, req.params.id));
+    await db.delete(lt).where((0, import_drizzle_orm4.eq)(lt.novelId, req.params.id));
+    await novelsDb.delete(novelsTable).where((0, import_drizzle_orm4.eq)(novelsTable.id, req.params.id));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -2973,14 +3373,31 @@ router6.post("/novels/:id/like", async (req, res) => {
   try {
     const { uid } = req.body;
     if (!uid) return res.status(400).json({ error: "uid required" });
-    const existing = await db.select().from(likesTable).where((0, import_drizzle_orm3.and)((0, import_drizzle_orm3.eq)(likesTable.novelId, req.params.id), (0, import_drizzle_orm3.eq)(likesTable.uid, uid))).limit(1);
+    const existing = await db.select().from(likesTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(likesTable.novelId, req.params.id), (0, import_drizzle_orm4.eq)(likesTable.uid, uid))).limit(1);
     if (existing.length) {
-      await db.delete(likesTable).where((0, import_drizzle_orm3.and)((0, import_drizzle_orm3.eq)(likesTable.novelId, req.params.id), (0, import_drizzle_orm3.eq)(likesTable.uid, uid)));
-      await novelsDb.update(novelsTable).set({ likesCount: import_drizzle_orm3.sql`${novelsTable.likesCount} - 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+      await db.delete(likesTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(likesTable.novelId, req.params.id), (0, import_drizzle_orm4.eq)(likesTable.uid, uid)));
+      await novelsDb.update(novelsTable).set({ likesCount: import_drizzle_orm4.sql`${novelsTable.likesCount} - 1` }).where((0, import_drizzle_orm4.eq)(novelsTable.id, req.params.id));
       return res.json({ liked: false });
     }
     await db.insert(likesTable).values({ novelId: req.params.id, uid });
-    await novelsDb.update(novelsTable).set({ likesCount: import_drizzle_orm3.sql`${novelsTable.likesCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+    const updatedNovelRows = await novelsDb.update(novelsTable).set({ likesCount: import_drizzle_orm4.sql`${novelsTable.likesCount} + 1` }).where((0, import_drizzle_orm4.eq)(novelsTable.id, req.params.id)).returning();
+    const likedNovel = updatedNovelRows[0];
+    if (likedNovel?.authorUid && likedNovel.authorUid !== uid) {
+      const likerRows = await db.select({ displayName: usersTable.displayName }).from(usersTable).where((0, import_drizzle_orm4.eq)(usersTable.uid, uid)).limit(1).catch(() => []);
+      const likerName = likerRows[0]?.displayName || "\u0642\u0627\u0631\u0626";
+      await createNotificationAndPush({
+        uid: likedNovel.authorUid,
+        type: "novel_like",
+        title: `\u2764\uFE0F \u0625\u0639\u062C\u0627\u0628 \u062C\u062F\u064A\u062F \u0628\u0631\u0648\u0627\u064A\u062A\u0643 \xAB${likedNovel.title}\xBB`,
+        body: `\u0623\u064F\u0639\u062C\u0628 \xAB${likerName}\xBB \u0628\u0631\u0648\u0627\u064A\u062A\u0643 \xAB${likedNovel.title}\xBB.`,
+        url: `/?novelId=${encodeURIComponent(req.params.id)}`,
+        actorUid: uid,
+        actorName: likerName,
+        novelId: req.params.id,
+        novelTitle: likedNovel.title
+      }).catch(() => {
+      });
+    }
     res.json({ liked: true });
   } catch (e) {
     req.log.error(e);
@@ -2991,7 +3408,7 @@ router6.get("/novels/:id/liked", async (req, res) => {
   try {
     const { uid } = req.query;
     if (!uid) return res.json({ liked: false });
-    const rows = await db.select().from(likesTable).where((0, import_drizzle_orm3.and)((0, import_drizzle_orm3.eq)(likesTable.novelId, req.params.id), (0, import_drizzle_orm3.eq)(likesTable.uid, uid))).limit(1);
+    const rows = await db.select().from(likesTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(likesTable.novelId, req.params.id), (0, import_drizzle_orm4.eq)(likesTable.uid, uid))).limit(1);
     res.json({ liked: rows.length > 0 });
   } catch (e) {
     req.log.error(e);
@@ -3000,9 +3417,9 @@ router6.get("/novels/:id/liked", async (req, res) => {
 });
 router6.post("/novels/:id/view", async (req, res) => {
   try {
-    await novelsDb.update(novelsTable).set({ viewsCount: import_drizzle_orm3.sql`${novelsTable.viewsCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+    await novelsDb.update(novelsTable).set({ viewsCount: import_drizzle_orm4.sql`${novelsTable.viewsCount} + 1` }).where((0, import_drizzle_orm4.eq)(novelsTable.id, req.params.id));
     await db.execute(
-      import_drizzle_orm3.sql`INSERT INTO novel_views_log (id, novel_id, viewed_at) VALUES (${import_crypto3.default.randomUUID()}, ${req.params.id}, NOW())`
+      import_drizzle_orm4.sql`INSERT INTO novel_views_log (id, novel_id, viewed_at) VALUES (${import_crypto4.default.randomUUID()}, ${req.params.id}, NOW())`
     ).catch(() => {
     });
     res.json({ success: true });
@@ -3013,7 +3430,7 @@ router6.post("/novels/:id/view", async (req, res) => {
 });
 router6.post("/novels/:id/share", async (req, res) => {
   try {
-    await novelsDb.update(novelsTable).set({ sharesCount: import_drizzle_orm3.sql`${novelsTable.sharesCount} + 1` }).where((0, import_drizzle_orm3.eq)(novelsTable.id, req.params.id));
+    await novelsDb.update(novelsTable).set({ sharesCount: import_drizzle_orm4.sql`${novelsTable.sharesCount} + 1` }).where((0, import_drizzle_orm4.eq)(novelsTable.id, req.params.id));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -3025,11 +3442,11 @@ var novels_default = router6;
 // api-server/src/routes/chapters.ts
 var import_express7 = require("express");
 init_schema();
-var import_drizzle_orm4 = require("drizzle-orm");
+var import_drizzle_orm5 = require("drizzle-orm");
 var router7 = (0, import_express7.Router)();
 router7.get("/novels/:novelId/chapters", async (req, res) => {
   try {
-    const rows = await novelsDb.select().from(chaptersTable).where((0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm4.asc)(chaptersTable.order));
+    const rows = await novelsDb.select().from(chaptersTable).where((0, import_drizzle_orm5.eq)(chaptersTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm5.asc)(chaptersTable.order));
     const sanitizedRows = rows.map((r) => ({
       ...r,
       title: sanitizeIslamicContent(r.title),
@@ -3044,7 +3461,7 @@ router7.get("/novels/:novelId/chapters", async (req, res) => {
 });
 router7.get("/novels/:novelId/chapters/:id", async (req, res) => {
   try {
-    const rows = await novelsDb.select().from(chaptersTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId))).limit(1);
+    const rows = await novelsDb.select().from(chaptersTable).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm5.eq)(chaptersTable.novelId, req.params.novelId))).limit(1);
     if (!rows.length) return res.status(404).json({ error: "Chapter not found" });
     const chapter = rows[0];
     res.json({
@@ -3070,6 +3487,19 @@ router7.post("/novels/:novelId/chapters", async (req, res) => {
       createdAt: /* @__PURE__ */ new Date(),
       updatedAt: /* @__PURE__ */ new Date()
     }).returning();
+    const novelRows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm5.eq)(novelsTable.id, req.params.novelId)).limit(1).catch(() => []);
+    const parentNovel = novelRows[0];
+    if (parentNovel && parentNovel.status === "published" && parentNovel.authorUid) {
+      await notifyFollowersOfNovelEvent({
+        authorUid: parentNovel.authorUid,
+        authorName: parentNovel.authorName || "",
+        novelId: req.params.novelId,
+        novelTitle: sanitizeIslamicContent(parentNovel.title),
+        chapterTitle: sanitizeIslamicContent(inserted[0].title),
+        kind: "new_chapter"
+      }).catch(() => {
+      });
+    }
     res.status(201).json(inserted[0]);
   } catch (e) {
     req.log.error(e);
@@ -3085,7 +3515,7 @@ router7.put("/novels/:novelId/chapters/:id", async (req, res) => {
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.content) data.content = sanitizeIslamicContent(data.content);
     if (data.description) data.description = sanitizeIslamicContent(data.description);
-    const rows = await novelsDb.update(chaptersTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId))).returning();
+    const rows = await novelsDb.update(chaptersTable).set({ ...data, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm5.eq)(chaptersTable.novelId, req.params.novelId))).returning();
     if (!rows.length) return res.status(404).json({ error: "Chapter not found" });
     res.json(rows[0]);
   } catch (e) {
@@ -3095,7 +3525,7 @@ router7.put("/novels/:novelId/chapters/:id", async (req, res) => {
 });
 router7.delete("/novels/:novelId/chapters/:id", async (req, res) => {
   try {
-    await novelsDb.delete(chaptersTable).where((0, import_drizzle_orm4.and)((0, import_drizzle_orm4.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm4.eq)(chaptersTable.novelId, req.params.novelId)));
+    await novelsDb.delete(chaptersTable).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(chaptersTable.id, req.params.id), (0, import_drizzle_orm5.eq)(chaptersTable.novelId, req.params.novelId)));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -3107,17 +3537,17 @@ var chapters_default = router7;
 // api-server/src/routes/follows.ts
 var import_express8 = require("express");
 init_schema();
-var import_drizzle_orm5 = require("drizzle-orm");
+var import_drizzle_orm6 = require("drizzle-orm");
 var router8 = (0, import_express8.Router)();
 router8.get("/follows", async (req, res) => {
   try {
     const { followerUid, followedUid } = req.query;
     if (followerUid) {
-      const rows = await db.select().from(followsTable).where((0, import_drizzle_orm5.eq)(followsTable.followerUid, followerUid));
+      const rows = await db.select().from(followsTable).where((0, import_drizzle_orm6.eq)(followsTable.followerUid, followerUid));
       return res.json(rows);
     }
     if (followedUid) {
-      const rows = await db.select().from(followsTable).where((0, import_drizzle_orm5.eq)(followsTable.followedUid, followedUid));
+      const rows = await db.select().from(followsTable).where((0, import_drizzle_orm6.eq)(followsTable.followedUid, followedUid));
       return res.json(rows);
     }
     res.json([]);
@@ -3130,9 +3560,23 @@ router8.post("/follows", async (req, res) => {
   try {
     const { followerUid, followedUid } = req.body;
     if (!followerUid || !followedUid) return res.status(400).json({ error: "followerUid and followedUid required" });
-    const existing = await db.select().from(followsTable).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(followsTable.followerUid, followerUid), (0, import_drizzle_orm5.eq)(followsTable.followedUid, followedUid))).limit(1);
+    const existing = await db.select().from(followsTable).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(followsTable.followerUid, followerUid), (0, import_drizzle_orm6.eq)(followsTable.followedUid, followedUid))).limit(1);
     if (existing.length) return res.json(existing[0]);
     const inserted = await db.insert(followsTable).values({ followerUid, followedUid, id: req.body.id || crypto.randomUUID() }).returning();
+    if (followerUid !== followedUid) {
+      const followerRows = await db.select({ displayName: usersTable.displayName }).from(usersTable).where((0, import_drizzle_orm6.eq)(usersTable.uid, followerUid)).limit(1).catch(() => []);
+      const followerName = followerRows[0]?.displayName || "\u0642\u0627\u0631\u0626 \u062C\u062F\u064A\u062F";
+      await createNotificationAndPush({
+        uid: followedUid,
+        type: "new_follower",
+        title: "\u0645\u062A\u0627\u0628\u0639 \u062C\u062F\u064A\u062F \u0644\u0631\u0648\u0627\u064A\u0627\u062A\u0643! \u{1F464}",
+        body: `\u0642\u0627\u0645 \xAB${followerName}\xBB \u0628\u0645\u062A\u0627\u0628\u0639\u0629 \u062D\u0633\u0627\u0628\u0643 \u0639\u0644\u0649 \u0645\u0646\u0635\u0629 \u0631\u0648\u0627\u064A\u062A\u064A.`,
+        url: "/?view=dashboard",
+        actorUid: followerUid,
+        actorName: followerName
+      }).catch(() => {
+      });
+    }
     res.status(201).json(inserted[0]);
   } catch (e) {
     req.log.error(e);
@@ -3143,7 +3587,7 @@ router8.delete("/follows", async (req, res) => {
   try {
     const { followerUid, followedUid } = req.body;
     if (!followerUid || !followedUid) return res.status(400).json({ error: "followerUid and followedUid required" });
-    await db.delete(followsTable).where((0, import_drizzle_orm5.and)((0, import_drizzle_orm5.eq)(followsTable.followerUid, followerUid), (0, import_drizzle_orm5.eq)(followsTable.followedUid, followedUid)));
+    await db.delete(followsTable).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(followsTable.followerUid, followerUid), (0, import_drizzle_orm6.eq)(followsTable.followedUid, followedUid)));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -3154,10 +3598,10 @@ router8.get("/follows/profiles", async (req, res) => {
   try {
     const { followerUid } = req.query;
     if (!followerUid) return res.json([]);
-    const followRows = await db.select().from(followsTable).where((0, import_drizzle_orm5.eq)(followsTable.followerUid, followerUid));
+    const followRows = await db.select().from(followsTable).where((0, import_drizzle_orm6.eq)(followsTable.followerUid, followerUid));
     if (!followRows.length) return res.json([]);
     const profiles = await Promise.all(
-      followRows.map((f) => db.select().from(usersTable).where((0, import_drizzle_orm5.eq)(usersTable.uid, f.followedUid)).limit(1))
+      followRows.map((f) => db.select().from(usersTable).where((0, import_drizzle_orm6.eq)(usersTable.uid, f.followedUid)).limit(1))
     );
     res.json(profiles.map((p) => p[0]).filter(Boolean));
   } catch (e) {
@@ -3170,13 +3614,13 @@ var follows_default = router8;
 // api-server/src/routes/library.ts
 var import_express9 = require("express");
 init_schema();
-var import_drizzle_orm6 = require("drizzle-orm");
+var import_drizzle_orm7 = require("drizzle-orm");
 var router9 = (0, import_express9.Router)();
 router9.get("/library", async (req, res) => {
   try {
     const { uid } = req.query;
     if (!uid) return res.status(400).json({ error: "uid required" });
-    const rows = await db.select().from(libraryTable).where((0, import_drizzle_orm6.eq)(libraryTable.uid, uid));
+    const rows = await db.select().from(libraryTable).where((0, import_drizzle_orm7.eq)(libraryTable.uid, uid));
     res.json(rows);
   } catch (e) {
     req.log.error(e);
@@ -3187,7 +3631,7 @@ router9.post("/library", async (req, res) => {
   try {
     const { uid, novelId } = req.body;
     if (!uid || !novelId) return res.status(400).json({ error: "uid and novelId required" });
-    const existing = await db.select().from(libraryTable).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(libraryTable.uid, uid), (0, import_drizzle_orm6.eq)(libraryTable.novelId, novelId))).limit(1);
+    const existing = await db.select().from(libraryTable).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(libraryTable.uid, uid), (0, import_drizzle_orm7.eq)(libraryTable.novelId, novelId))).limit(1);
     if (existing.length) return res.json(existing[0]);
     const inserted = await db.insert(libraryTable).values({ uid, novelId, id: req.body.id || crypto.randomUUID() }).returning();
     res.status(201).json(inserted[0]);
@@ -3200,7 +3644,7 @@ router9.delete("/library", async (req, res) => {
   try {
     const { uid, novelId } = req.body;
     if (!uid || !novelId) return res.status(400).json({ error: "uid and novelId required" });
-    await db.delete(libraryTable).where((0, import_drizzle_orm6.and)((0, import_drizzle_orm6.eq)(libraryTable.uid, uid), (0, import_drizzle_orm6.eq)(libraryTable.novelId, novelId)));
+    await db.delete(libraryTable).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(libraryTable.uid, uid), (0, import_drizzle_orm7.eq)(libraryTable.novelId, novelId)));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -3212,17 +3656,17 @@ var library_default = router9;
 // api-server/src/routes/progress.ts
 var import_express10 = require("express");
 init_schema();
-var import_drizzle_orm7 = require("drizzle-orm");
+var import_drizzle_orm8 = require("drizzle-orm");
 var router10 = (0, import_express10.Router)();
 router10.get("/progress", async (req, res) => {
   try {
     const { uid, novelId } = req.query;
     if (!uid) return res.status(400).json({ error: "uid required" });
     if (novelId) {
-      const rows2 = await db.select().from(readingProgressTable).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(readingProgressTable.uid, uid), (0, import_drizzle_orm7.eq)(readingProgressTable.novelId, novelId))).limit(1);
+      const rows2 = await db.select().from(readingProgressTable).where((0, import_drizzle_orm8.and)((0, import_drizzle_orm8.eq)(readingProgressTable.uid, uid), (0, import_drizzle_orm8.eq)(readingProgressTable.novelId, novelId))).limit(1);
       return res.json(rows2[0] || null);
     }
-    const rows = await db.select().from(readingProgressTable).where((0, import_drizzle_orm7.eq)(readingProgressTable.uid, uid));
+    const rows = await db.select().from(readingProgressTable).where((0, import_drizzle_orm8.eq)(readingProgressTable.uid, uid));
     res.json(rows);
   } catch (e) {
     req.log.error(e);
@@ -3233,10 +3677,10 @@ router10.put("/progress", async (req, res) => {
   try {
     const { uid, novelId, lastChapterId, lastChapterOrder } = req.body;
     if (!uid || !novelId) return res.status(400).json({ error: "uid and novelId required" });
-    const existing = await db.select().from(readingProgressTable).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(readingProgressTable.uid, uid), (0, import_drizzle_orm7.eq)(readingProgressTable.novelId, novelId))).limit(1);
+    const existing = await db.select().from(readingProgressTable).where((0, import_drizzle_orm8.and)((0, import_drizzle_orm8.eq)(readingProgressTable.uid, uid), (0, import_drizzle_orm8.eq)(readingProgressTable.novelId, novelId))).limit(1);
     if (existing.length) {
       if (existing[0].lastChapterOrder >= lastChapterOrder) return res.json(existing[0]);
-      const updated = await db.update(readingProgressTable).set({ lastChapterId, lastChapterOrder, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm7.and)((0, import_drizzle_orm7.eq)(readingProgressTable.uid, uid), (0, import_drizzle_orm7.eq)(readingProgressTable.novelId, novelId))).returning();
+      const updated = await db.update(readingProgressTable).set({ lastChapterId, lastChapterOrder, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm8.and)((0, import_drizzle_orm8.eq)(readingProgressTable.uid, uid), (0, import_drizzle_orm8.eq)(readingProgressTable.novelId, novelId))).returning();
       return res.json(updated[0]);
     }
     const inserted = await db.insert(readingProgressTable).values({ uid, novelId, lastChapterId, lastChapterOrder, id: req.body.id || crypto.randomUUID() }).returning();
@@ -3251,12 +3695,12 @@ var progress_default = router10;
 // api-server/src/routes/comments.ts
 var import_express11 = require("express");
 init_schema();
-var import_drizzle_orm8 = require("drizzle-orm");
+var import_drizzle_orm9 = require("drizzle-orm");
 var router11 = (0, import_express11.Router)();
 router11.get("/novels/:novelId/chapters/:chapterId/comments", async (req, res) => {
   try {
     const { novelId, chapterId } = req.params;
-    const rows = await db.select().from(commentsTable).where((0, import_drizzle_orm8.and)((0, import_drizzle_orm8.eq)(commentsTable.novelId, novelId), (0, import_drizzle_orm8.eq)(commentsTable.chapterId, chapterId))).orderBy((0, import_drizzle_orm8.asc)(commentsTable.createdAt));
+    const rows = await db.select().from(commentsTable).where((0, import_drizzle_orm9.and)((0, import_drizzle_orm9.eq)(commentsTable.novelId, novelId), (0, import_drizzle_orm9.eq)(commentsTable.chapterId, chapterId))).orderBy((0, import_drizzle_orm9.asc)(commentsTable.createdAt));
     const realComments = rows.filter(
       (r) => !r.authorUid?.startsWith("user_") || !r.authorUid?.endsWith("_reader")
     );
@@ -3287,6 +3731,23 @@ router11.post("/novels/:novelId/chapters/:chapterId/comments", async (req, res) 
       createdAt: /* @__PURE__ */ new Date()
     };
     const inserted = await db.insert(commentsTable).values(data).returning();
+    const novelRows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm9.eq)(novelsTable.id, novelId)).limit(1).catch(() => []);
+    const targetNovel = novelRows[0];
+    if (targetNovel?.authorUid && targetNovel.authorUid !== authorUid) {
+      const preview = text2.length > 80 ? `${text2.slice(0, 80)}...` : text2;
+      await createNotificationAndPush({
+        uid: targetNovel.authorUid,
+        type: "new_comment",
+        title: `\u{1F4AC} \u062A\u0639\u0644\u064A\u0642 \u062C\u062F\u064A\u062F \u0639\u0644\u0649 \xAB${targetNovel.title}\xBB`,
+        body: `${authorName}: ${preview}`,
+        url: `/?novelId=${encodeURIComponent(novelId)}`,
+        actorUid: authorUid,
+        actorName: authorName,
+        novelId,
+        novelTitle: targetNovel.title
+      }).catch(() => {
+      });
+    }
     res.status(201).json(inserted[0]);
   } catch (e) {
     req.log.error(e);
@@ -3296,7 +3757,7 @@ router11.post("/novels/:novelId/chapters/:chapterId/comments", async (req, res) 
 router11.delete("/novels/:novelId/chapters/:chapterId/comments/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    await db.delete(commentsTable).where((0, import_drizzle_orm8.eq)(commentsTable.id, id));
+    await db.delete(commentsTable).where((0, import_drizzle_orm9.eq)(commentsTable.id, id));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -3306,7 +3767,7 @@ router11.delete("/novels/:novelId/chapters/:chapterId/comments/:id", async (req,
 router11.delete("/comments/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    await db.delete(commentsTable).where((0, import_drizzle_orm8.eq)(commentsTable.id, id));
+    await db.delete(commentsTable).where((0, import_drizzle_orm9.eq)(commentsTable.id, id));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -3318,11 +3779,11 @@ var comments_default = router11;
 // api-server/src/routes/characters.ts
 var import_express12 = require("express");
 init_schema();
-var import_drizzle_orm9 = require("drizzle-orm");
+var import_drizzle_orm10 = require("drizzle-orm");
 var router12 = (0, import_express12.Router)();
 router12.get("/novels/:novelId/characters", async (req, res) => {
   try {
-    const rows = await db.select().from(charactersTable).where((0, import_drizzle_orm9.eq)(charactersTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm9.asc)(charactersTable.createdAt));
+    const rows = await db.select().from(charactersTable).where((0, import_drizzle_orm10.eq)(charactersTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm10.asc)(charactersTable.createdAt));
     res.json(rows);
   } catch (e) {
     req.log.error(e);
@@ -3344,7 +3805,7 @@ router12.put("/novels/:novelId/characters/:id", async (req, res) => {
     const data = { ...req.body };
     delete data.id;
     delete data.novelId;
-    const rows = await db.update(charactersTable).set(data).where((0, import_drizzle_orm9.and)((0, import_drizzle_orm9.eq)(charactersTable.id, req.params.id), (0, import_drizzle_orm9.eq)(charactersTable.novelId, req.params.novelId))).returning();
+    const rows = await db.update(charactersTable).set(data).where((0, import_drizzle_orm10.and)((0, import_drizzle_orm10.eq)(charactersTable.id, req.params.id), (0, import_drizzle_orm10.eq)(charactersTable.novelId, req.params.novelId))).returning();
     if (!rows.length) return res.status(404).json({ error: "Not found" });
     res.json(rows[0]);
   } catch (e) {
@@ -3354,7 +3815,7 @@ router12.put("/novels/:novelId/characters/:id", async (req, res) => {
 });
 router12.delete("/novels/:novelId/characters/:id", async (req, res) => {
   try {
-    await db.delete(charactersTable).where((0, import_drizzle_orm9.and)((0, import_drizzle_orm9.eq)(charactersTable.id, req.params.id), (0, import_drizzle_orm9.eq)(charactersTable.novelId, req.params.novelId)));
+    await db.delete(charactersTable).where((0, import_drizzle_orm10.and)((0, import_drizzle_orm10.eq)(charactersTable.id, req.params.id), (0, import_drizzle_orm10.eq)(charactersTable.novelId, req.params.novelId)));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -3363,7 +3824,7 @@ router12.delete("/novels/:novelId/characters/:id", async (req, res) => {
 });
 router12.get("/novels/:novelId/world-notes", async (req, res) => {
   try {
-    const rows = await db.select().from(worldNotesTable).where((0, import_drizzle_orm9.eq)(worldNotesTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm9.asc)(worldNotesTable.createdAt));
+    const rows = await db.select().from(worldNotesTable).where((0, import_drizzle_orm10.eq)(worldNotesTable.novelId, req.params.novelId)).orderBy((0, import_drizzle_orm10.asc)(worldNotesTable.createdAt));
     res.json(rows);
   } catch (e) {
     req.log.error(e);
@@ -3385,7 +3846,7 @@ router12.put("/novels/:novelId/world-notes/:id", async (req, res) => {
     const data = { ...req.body };
     delete data.id;
     delete data.novelId;
-    const rows = await db.update(worldNotesTable).set(data).where((0, import_drizzle_orm9.and)((0, import_drizzle_orm9.eq)(worldNotesTable.id, req.params.id), (0, import_drizzle_orm9.eq)(worldNotesTable.novelId, req.params.novelId))).returning();
+    const rows = await db.update(worldNotesTable).set(data).where((0, import_drizzle_orm10.and)((0, import_drizzle_orm10.eq)(worldNotesTable.id, req.params.id), (0, import_drizzle_orm10.eq)(worldNotesTable.novelId, req.params.novelId))).returning();
     if (!rows.length) return res.status(404).json({ error: "Not found" });
     res.json(rows[0]);
   } catch (e) {
@@ -3395,7 +3856,7 @@ router12.put("/novels/:novelId/world-notes/:id", async (req, res) => {
 });
 router12.delete("/novels/:novelId/world-notes/:id", async (req, res) => {
   try {
-    await db.delete(worldNotesTable).where((0, import_drizzle_orm9.and)((0, import_drizzle_orm9.eq)(worldNotesTable.id, req.params.id), (0, import_drizzle_orm9.eq)(worldNotesTable.novelId, req.params.novelId)));
+    await db.delete(worldNotesTable).where((0, import_drizzle_orm10.and)((0, import_drizzle_orm10.eq)(worldNotesTable.id, req.params.id), (0, import_drizzle_orm10.eq)(worldNotesTable.novelId, req.params.novelId)));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -3407,7 +3868,7 @@ var characters_default = router12;
 // api-server/src/routes/sitemap.ts
 var import_express13 = require("express");
 init_schema();
-var import_drizzle_orm10 = require("drizzle-orm");
+var import_drizzle_orm11 = require("drizzle-orm");
 var router13 = (0, import_express13.Router)();
 var SITE_NAME_AR = "\u0631\u0648\u0627\u064A\u062A\u064A - \u0645\u0646\u0635\u0629 \u0643\u062A\u0627\u0628\u0629 \u0648\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0648\u0627\u0644\u0642\u0635\u0635 \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A";
 var SITE_NAME_EN = "Roayti - AI-Powered Novel & Story Writing and Reading Platform";
@@ -3495,7 +3956,7 @@ async function generateSitemapXml(hostUrl) {
 `;
   const publishedNovelIds = /* @__PURE__ */ new Set();
   try {
-    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
+    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm11.desc)(novelsTable.updatedAt));
     for (const novel of novels) {
       if (!novel.id) continue;
       publishedNovelIds.add(novel.id);
@@ -3556,7 +4017,7 @@ async function generateSitemapXml(hostUrl) {
   <!-- \u2500\u2500 3. \u0641\u0635\u0648\u0644 \u0627\u0644\u0631\u0648\u0627\u064A\u0627\u062A \u0627\u0644\u0645\u0646\u0634\u0648\u0631\u0629 (Chapters of Published Novels) \u2500\u2500 -->
 `;
   try {
-    const chapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
+    const chapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm11.desc)(chaptersTable.updatedAt));
     const filteredChapters = chapters.filter((ch) => publishedNovelIds.has(ch.novelId));
     for (const ch of filteredChapters) {
       if (!ch.id || !ch.novelId) continue;
@@ -3590,7 +4051,7 @@ async function generateSitemapXml(hostUrl) {
   <!-- \u2500\u2500 4. \u0627\u0644\u0643\u062A\u0627\u0628 \u0648\u0627\u0644\u0645\u0624\u0644\u0641\u0648\u0646 (Authors) \u2500\u2500 -->
 `;
   try {
-    const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
+    const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm11.desc)(usersTable.updatedAt));
     for (const user of users) {
       if (!user.uid) continue;
       const lastmod = user.updatedAt ? new Date(user.updatedAt).toISOString().split("T")[0] : today;
@@ -3630,11 +4091,11 @@ async function generateSitemapHtml(hostUrl) {
     baseUrl = hostUrl.replace(/\/$/, "");
     if (!baseUrl.startsWith("http")) baseUrl = `https://${baseUrl}`;
   }
-  const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
+  const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm11.desc)(novelsTable.updatedAt));
   const publishedNovelIds = new Set(novels.map((n) => n.id));
-  const allChapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
+  const allChapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm11.desc)(chaptersTable.updatedAt));
   const chapters = allChapters.filter((ch) => publishedNovelIds.has(ch.novelId));
-  const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
+  const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm11.desc)(usersTable.updatedAt));
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -3743,11 +4204,11 @@ router13.get(["/sitemap.html", "/sitemap-view"], async (req, res) => {
 router13.get("/sitemap-data", async (req, res) => {
   try {
     const host = req.headers["x-forwarded-host"] || req.get("host") || "roayti.com";
-    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm10.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm10.desc)(novelsTable.updatedAt));
+    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.status, "published")).orderBy((0, import_drizzle_orm11.desc)(novelsTable.updatedAt));
     const publishedNovelIds = new Set(novels.map((n) => n.id));
-    const allChapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm10.desc)(chaptersTable.updatedAt));
+    const allChapters = await novelsDb.select().from(chaptersTable).orderBy((0, import_drizzle_orm11.desc)(chaptersTable.updatedAt));
     const chapters = allChapters.filter((ch) => publishedNovelIds.has(ch.novelId));
-    const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm10.desc)(usersTable.updatedAt));
+    const users = await db.select().from(usersTable).orderBy((0, import_drizzle_orm11.desc)(usersTable.updatedAt));
     res.json({
       siteName: SITE_NAME,
       siteDescription: SITE_DESCRIPTION,
@@ -3770,8 +4231,8 @@ var sitemap_default = router13;
 // api-server/src/routes/externalApi.ts
 var import_express14 = require("express");
 init_schema();
-var import_drizzle_orm11 = require("drizzle-orm");
-var import_crypto4 = __toESM(require("crypto"), 1);
+var import_drizzle_orm12 = require("drizzle-orm");
+var import_crypto5 = __toESM(require("crypto"), 1);
 var router14 = (0, import_express14.Router)();
 async function authenticateAuthor(req) {
   let token = "";
@@ -3791,17 +4252,17 @@ async function authenticateAuthor(req) {
   if (!token) {
     return null;
   }
-  let user = await db.select().from(usersTable).where((0, import_drizzle_orm11.eq)(usersTable.uid, token)).limit(1);
+  let user = await db.select().from(usersTable).where((0, import_drizzle_orm12.eq)(usersTable.uid, token)).limit(1);
   if (!user.length) {
-    user = await db.select().from(usersTable).where((0, import_drizzle_orm11.eq)(usersTable.email, token.toLowerCase())).limit(1);
+    user = await db.select().from(usersTable).where((0, import_drizzle_orm12.eq)(usersTable.email, token.toLowerCase())).limit(1);
   }
   if (!user.length) {
-    user = await db.select().from(usersTable).where((0, import_drizzle_orm11.eq)(usersTable.username, token.toLowerCase())).limit(1);
+    user = await db.select().from(usersTable).where((0, import_drizzle_orm12.eq)(usersTable.username, token.toLowerCase())).limit(1);
   }
   if (!user.length && token.includes("@")) {
-    const newUid = "user_" + import_crypto4.default.randomUUID().replace(/-/g, "").substring(0, 24);
+    const newUid = "user_" + import_crypto5.default.randomUUID().replace(/-/g, "").substring(0, 24);
     const authorName = req.body && (req.body.authorName || req.body.author && req.body.author.displayName) || token.split("@")[0];
-    const username = "writer_" + import_crypto4.default.randomBytes(3).toString("hex");
+    const username = "writer_" + import_crypto5.default.randomBytes(3).toString("hex");
     const created = await db.insert(usersTable).values({
       uid: newUid,
       email: token.toLowerCase(),
@@ -3824,7 +4285,7 @@ router14.post("/external/auth/login", async (req, res) => {
         message: "\u064A\u0631\u062C\u0649 \u0625\u0631\u0633\u0627\u0644 \u0627\u0644\u0628\u0631\u064A\u062F \u0627\u0644\u0625\u0644\u0643\u062A\u0631\u0648\u0646\u064A \u0623\u0648 \u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u0623\u0648 \u0645\u0639\u0631\u0641 \u0627\u0644\u0643\u0627\u062A\u0628."
       });
     }
-    const novelsCount = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid));
+    const novelsCount = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm12.eq)(novelsTable.authorUid, author.uid));
     res.json({
       success: true,
       message: `\u062A\u0645 \u0627\u0644\u062A\u062D\u0642\u0642 \u0628\u0646\u062C\u0627\u062D! \u0645\u0631\u062D\u0628\u0627\u064B \u0628\u0643 \u064A\u0627 ${author.displayName}`,
@@ -3853,7 +4314,7 @@ router14.post("/external/auth/verify", async (req, res) => {
         message: "\u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0640 API \u0623\u0648 \u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0643\u0627\u062A\u0628 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D \u0623\u0648 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F. \u064A\u0631\u062C\u0649 \u062A\u0632\u0648\u064A\u062F \u0645\u0639\u0631\u0651\u0641 \u0627\u0644\u0643\u0627\u062A\u0628 \u0627\u0644\u0635\u062D\u064A\u062D."
       });
     }
-    const novelsCount = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid));
+    const novelsCount = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm12.eq)(novelsTable.authorUid, author.uid));
     res.json({
       success: true,
       message: `\u0645\u0631\u062D\u0628\u0627\u064B \u0628\u0643\u060C ${author.displayName}`,
@@ -3882,7 +4343,7 @@ router14.get("/external/my-novels", async (req, res) => {
         message: "\u063A\u064A\u0631 \u0645\u0635\u0631\u062D: \u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644 \u0623\u0648 \u0625\u0631\u0633\u0627\u0644 \u0645\u0641\u062A\u0627\u062D \u0627\u0644\u0640 API"
       });
     }
-    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid)).orderBy((0, import_drizzle_orm11.desc)(novelsTable.updatedAt));
+    const novels = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm12.eq)(novelsTable.authorUid, author.uid)).orderBy((0, import_drizzle_orm12.desc)(novelsTable.updatedAt));
     res.json({
       success: true,
       novels
@@ -3911,7 +4372,7 @@ router14.post("/external/import", async (req, res) => {
         message: "\u062D\u0642\u0644 \u0639\u0646\u0648\u0627\u0646 \u0627\u0644\u0631\u0648\u0627\u064A\u0629 (title \u0623\u0648 novel.title) \u0645\u0637\u0644\u0648\u0628 \u0648\u0644\u0627 \u064A\u0645\u0643\u0646 \u062A\u0631\u0643\u0647 \u0641\u0627\u0631\u063A\u0627\u064B."
       });
     }
-    const novelId = novelData.id || import_crypto4.default.randomUUID();
+    const novelId = novelData.id || import_crypto5.default.randomUUID();
     const novelTitle = sanitizeIslamicContent(novelData.title.trim());
     const novelGenre = novelData.genre || Array.isArray(novelData.genres) && novelData.genres[0] || "drama";
     const novelSummary = sanitizeIslamicContent(novelData.summary || novelData.description || "");
@@ -3954,7 +4415,7 @@ router14.post("/external/import", async (req, res) => {
       for (let i = 0; i < chaptersData.length; i++) {
         const ch = chaptersData[i];
         if (!ch || !ch.title) continue;
-        const chapterId = ch.id || import_crypto4.default.randomUUID();
+        const chapterId = ch.id || import_crypto5.default.randomUUID();
         const chapterOrder = typeof ch.order === "number" ? ch.order : typeof ch.chapterNumber === "number" ? ch.chapterNumber : i + 1;
         const chapterTitle = sanitizeIslamicContent(ch.title.trim());
         const chapterContent = sanitizeIslamicContent(ch.content || ch.text || ch.body || "");
@@ -4016,7 +4477,7 @@ router14.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
       });
     }
     const { novelId } = req.params;
-    const existingNovel = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm11.and)((0, import_drizzle_orm11.eq)(novelsTable.id, novelId), (0, import_drizzle_orm11.eq)(novelsTable.authorUid, author.uid))).limit(1);
+    const existingNovel = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm12.and)((0, import_drizzle_orm12.eq)(novelsTable.id, novelId), (0, import_drizzle_orm12.eq)(novelsTable.authorUid, author.uid))).limit(1);
     if (!existingNovel.length) {
       return res.status(404).json({
         success: false,
@@ -4032,7 +4493,7 @@ router14.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
         message: "\u064A\u062C\u0628 \u0625\u0631\u0633\u0627\u0644 \u0645\u0635\u0641\u0648\u0641\u0629 \u0641\u0635\u0648\u0644 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0641\u0635\u0644 \u0648\u0627\u062D\u062F \u0639\u0644\u0649 \u0627\u0644\u0623\u0642\u0644."
       });
     }
-    const existingChapters = await novelsDb.select().from(chaptersTable).where((0, import_drizzle_orm11.eq)(chaptersTable.novelId, novelId)).orderBy((0, import_drizzle_orm11.desc)(chaptersTable.order)).limit(1);
+    const existingChapters = await novelsDb.select().from(chaptersTable).where((0, import_drizzle_orm12.eq)(chaptersTable.novelId, novelId)).orderBy((0, import_drizzle_orm12.desc)(chaptersTable.order)).limit(1);
     let startOrder = existingChapters.length && existingChapters[0].order ? existingChapters[0].order + 1 : 1;
     const insertedChapters = [];
     for (let i = 0; i < chapters.length; i++) {
@@ -4040,7 +4501,7 @@ router14.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
       if (!ch || !ch.title) continue;
       const order = typeof ch.order === "number" ? ch.order : startOrder + i;
       const row = await novelsDb.insert(chaptersTable).values({
-        id: ch.id || import_crypto4.default.randomUUID(),
+        id: ch.id || import_crypto5.default.randomUUID(),
         novelId,
         title: sanitizeIslamicContent(ch.title.trim()),
         content: sanitizeIslamicContent(ch.content || ""),
@@ -4051,7 +4512,7 @@ router14.post("/external/novels/:novelId/chapters/batch", async (req, res) => {
       }).returning();
       insertedChapters.push(row[0]);
     }
-    await novelsDb.update(novelsTable).set({ updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm11.eq)(novelsTable.id, novelId));
+    await novelsDb.update(novelsTable).set({ updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm12.eq)(novelsTable.id, novelId));
     res.status(201).json({
       success: true,
       message: `\u062A\u0645 \u0625\u0636\u0627\u0641\u0629 ${insertedChapters.length} \u0641\u0635\u0644 \u062C\u062F\u064A\u062F \u0644\u0631\u0648\u0627\u064A\u0629 "${existingNovel[0].title}" \u0628\u0646\u062C\u0627\u062D!`,
@@ -4068,7 +4529,7 @@ var externalApi_default = router14;
 // api-server/src/routes/notifications.ts
 var import_express15 = require("express");
 init_schema();
-var import_drizzle_orm12 = require("drizzle-orm");
+var import_drizzle_orm13 = require("drizzle-orm");
 var router15 = (0, import_express15.Router)();
 var isAdminEmail2 = (email) => {
   if (!email) return false;
@@ -4079,7 +4540,9 @@ router15.get("/notifications", async (req, res) => {
   try {
     const { uid } = req.query;
     if (!uid) return res.status(400).json({ error: "uid required" });
-    const rows = await db.select().from(notificationsTable).where((0, import_drizzle_orm12.eq)(notificationsTable.uid, uid)).orderBy((0, import_drizzle_orm12.desc)(notificationsTable.createdAt)).limit(50);
+    recordUserActivity(uid).catch(() => {
+    });
+    const rows = await db.select().from(notificationsTable).where((0, import_drizzle_orm13.eq)(notificationsTable.uid, uid)).orderBy((0, import_drizzle_orm13.desc)(notificationsTable.createdAt)).limit(50);
     res.json(rows);
   } catch (e) {
     req.log.error(e);
@@ -4105,6 +4568,13 @@ router15.post("/notifications", async (req, res) => {
       read: false,
       createdAt: /* @__PURE__ */ new Date()
     }).returning();
+    await sendPushToUser(uid, {
+      title,
+      body: body || "",
+      url: novelId ? `/?novelId=${encodeURIComponent(novelId)}` : "/",
+      tag: type || "general"
+    }).catch(() => {
+    });
     res.status(201).json(inserted[0]);
   } catch (e) {
     req.log.error(e);
@@ -4142,6 +4612,13 @@ router15.post("/notifications/admin-send", async (req, res) => {
         const chunk = valuesToInsert.slice(i, i + chunkSize);
         await db.insert(notificationsTable).values(chunk);
       }
+      await sendPushToAllSubscribers({
+        title,
+        body,
+        url: "/",
+        tag: `admin-broadcast-${Date.now()}`
+      }).catch(() => {
+      });
       return res.json({
         success: true,
         count: allUsers.length,
@@ -4160,6 +4637,13 @@ router15.post("/notifications/admin-send", async (req, res) => {
       read: false,
       createdAt: /* @__PURE__ */ new Date()
     }).returning();
+    await sendPushToUser(targetUid, {
+      title,
+      body,
+      url: "/",
+      tag: `admin-msg-${Date.now()}`
+    }).catch(() => {
+    });
     res.status(201).json({
       success: true,
       count: 1,
@@ -4173,7 +4657,7 @@ router15.post("/notifications/admin-send", async (req, res) => {
 });
 router15.put("/notifications/:id/read", async (req, res) => {
   try {
-    await db.update(notificationsTable).set({ read: true }).where((0, import_drizzle_orm12.eq)(notificationsTable.id, req.params.id));
+    await db.update(notificationsTable).set({ read: true }).where((0, import_drizzle_orm13.eq)(notificationsTable.id, req.params.id));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -4184,7 +4668,7 @@ router15.put("/notifications/read-all", async (req, res) => {
   try {
     const { uid } = req.body;
     if (!uid) return res.status(400).json({ error: "uid required" });
-    await db.update(notificationsTable).set({ read: true }).where((0, import_drizzle_orm12.eq)(notificationsTable.uid, uid));
+    await db.update(notificationsTable).set({ read: true }).where((0, import_drizzle_orm13.eq)(notificationsTable.uid, uid));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -4193,7 +4677,7 @@ router15.put("/notifications/read-all", async (req, res) => {
 });
 router15.delete("/notifications/:id", async (req, res) => {
   try {
-    await db.delete(notificationsTable).where((0, import_drizzle_orm12.eq)(notificationsTable.id, req.params.id));
+    await db.delete(notificationsTable).where((0, import_drizzle_orm13.eq)(notificationsTable.id, req.params.id));
     res.json({ success: true });
   } catch (e) {
     req.log.error(e);
@@ -4206,10 +4690,10 @@ router15.post("/notifications/welcome", async (req, res) => {
     if (!uid) return res.status(400).json({ error: "uid required" });
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1e3);
     const recent = await db.select().from(notificationsTable).where(
-      (0, import_drizzle_orm12.and)(
-        (0, import_drizzle_orm12.eq)(notificationsTable.uid, uid),
-        (0, import_drizzle_orm12.eq)(notificationsTable.type, "welcome"),
-        (0, import_drizzle_orm12.gte)(notificationsTable.createdAt, sevenDaysAgo)
+      (0, import_drizzle_orm13.and)(
+        (0, import_drizzle_orm13.eq)(notificationsTable.uid, uid),
+        (0, import_drizzle_orm13.eq)(notificationsTable.type, "welcome"),
+        (0, import_drizzle_orm13.gte)(notificationsTable.createdAt, sevenDaysAgo)
       )
     ).limit(1);
     if (recent.length) return res.json({ created: false });
@@ -4221,6 +4705,13 @@ router15.post("/notifications/welcome", async (req, res) => {
     ];
     const g = greetings[Math.floor(Math.random() * greetings.length)];
     const inserted = await db.insert(notificationsTable).values({ uid, type: "welcome", title: g.title, body: g.body, id: req.body.id || crypto.randomUUID() }).returning();
+    await sendPushToUser(uid, {
+      title: g.title,
+      body: g.body,
+      url: "/",
+      tag: "welcome-weekly"
+    }).catch(() => {
+    });
     res.status(201).json({ created: true, notification: inserted[0] });
   } catch (e) {
     req.log.error(e);
@@ -4232,7 +4723,7 @@ var notifications_default = router15;
 // api-server/src/routes/moderation.ts
 var import_express16 = require("express");
 init_schema();
-var import_drizzle_orm13 = require("drizzle-orm");
+var import_drizzle_orm14 = require("drizzle-orm");
 var router16 = (0, import_express16.Router)();
 router16.get("/admin/moderation-status", async (_req, res) => {
   try {
@@ -4337,15 +4828,15 @@ router16.post("/admin/moderate-user-image", async (req, res) => {
     let resolvedUid = targetUid;
     let novelTitle;
     if (imageType === "novel_cover" && novelId) {
-      const nRows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm13.eq)(novelsTable.id, novelId)).limit(1);
+      const nRows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm14.eq)(novelsTable.id, novelId)).limit(1);
       if (!nRows.length) {
         return res.status(404).json({ error: "\u0627\u0644\u0631\u0648\u0627\u064A\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629" });
       }
       resolvedUid = resolvedUid || nRows[0].authorUid;
       novelTitle = nRows[0].title;
-      await novelsDb.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm13.eq)(novelsTable.id, novelId));
+      await novelsDb.update(novelsTable).set({ coverImage: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm14.eq)(novelsTable.id, novelId));
     } else if (imageType === "banner") {
-      await db.update(usersTable).set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm13.eq)(usersTable.uid, resolvedUid));
+      await db.update(usersTable).set({ bannerURL: BLACK_REPLACEMENT_IMAGE, updatedAt: /* @__PURE__ */ new Date() }).where((0, import_drizzle_orm14.eq)(usersTable.uid, resolvedUid));
     } else {
       await syncBlackAvatarAcrossUserContent(resolvedUid);
     }
@@ -4451,25 +4942,120 @@ router16.post("/admin/scan-all-images", async (req, res) => {
 });
 var moderation_default = router16;
 
-// api-server/src/routes/index.ts
+// api-server/src/routes/push.ts
+var import_express17 = require("express");
 var router17 = (0, import_express17.Router)();
-router17.use(health_default);
-router17.use(gemini_default);
-router17.use(geminiImages_default);
-router17.use(upload_default);
-router17.use(users_default);
-router17.use(novels_default);
-router17.use(chapters_default);
-router17.use(follows_default);
-router17.use(library_default);
-router17.use(progress_default);
-router17.use(comments_default);
-router17.use(characters_default);
-router17.use(sitemap_default);
-router17.use(externalApi_default);
-router17.use(notifications_default);
-router17.use(moderation_default);
-var routes_default = router17;
+router17.get("/push/vapid-public-key", async (_req, res) => {
+  try {
+    const publicKey = await getVapidPublicKey();
+    res.json({ publicKey });
+  } catch (e) {
+    res.status(500).json({ error: e?.message || "Failed to load VAPID key" });
+  }
+});
+router17.get("/push/status", async (req, res) => {
+  try {
+    const uid = String(req.query?.uid || "").trim();
+    const count = uid ? await getUserPushSubscriptionCount(uid) : 0;
+    res.json({ subscribedDevices: count, active: count > 0 });
+  } catch (e) {
+    res.status(500).json({ error: e?.message || "Failed to get push status" });
+  }
+});
+router17.post("/push/subscribe", async (req, res) => {
+  try {
+    const { uid, subscription } = req.body;
+    if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
+      return res.status(400).json({ error: "\u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0634\u062A\u0631\u0627\u0643 \u0627\u0644\u0625\u0634\u0639\u0627\u0631\u0627\u062A \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644\u0629" });
+    }
+    await savePushSubscription({
+      uid: uid || "guest",
+      endpoint: subscription.endpoint,
+      p256dh: subscription.keys.p256dh,
+      auth: subscription.keys.auth,
+      userAgent: req.headers["user-agent"] || ""
+    });
+    res.json({ success: true });
+  } catch (e) {
+    req.log.error(e);
+    res.status(500).json({ error: e?.message || "Failed to save subscription" });
+  }
+});
+router17.post("/push/unsubscribe", async (req, res) => {
+  try {
+    const endpoint = String(req.body?.endpoint || "").trim();
+    if (endpoint) {
+      await removePushSubscription(endpoint);
+    }
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e?.message || "Failed to unsubscribe" });
+  }
+});
+router17.post("/push/heartbeat", async (req, res) => {
+  try {
+    const uid = String(req.body?.uid || "").trim();
+    if (uid) {
+      await recordUserActivity(uid);
+    }
+    res.json({ ok: true });
+  } catch {
+    res.json({ ok: false });
+  }
+});
+router17.post("/push/test", async (req, res) => {
+  try {
+    const uid = String(req.body?.uid || "").trim();
+    if (!uid) {
+      return res.status(400).json({ error: "\u064A\u0631\u062C\u0649 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062F\u062E\u0648\u0644 \u0623\u0648\u0644\u0627\u064B" });
+    }
+    const result = await sendPushToUser(uid, {
+      title: "\u0625\u0634\u0639\u0627\u0631\u0627\u062A \u0627\u0644\u062C\u0648\u0627\u0644 \u062A\u0639\u0645\u0644 \u0628\u0646\u062C\u0627\u062D! \u{1F514}",
+      body: "\u0633\u062A\u0635\u0644\u0643 \u0645\u0646 \u0627\u0644\u0622\u0646 \u0643\u0644 \u0625\u0634\u0639\u0627\u0631\u0627\u062A \u0631\u0648\u0627\u064A\u062A\u064A \u0645\u0628\u0627\u0634\u0631\u0629 \u0639\u0644\u0649 \u062C\u0648\u0627\u0644\u0643: \u0627\u0644\u0641\u0635\u0648\u0644 \u0627\u0644\u062C\u062F\u064A\u062F\u0629\u060C \u0627\u0644\u062A\u0639\u0644\u064A\u0642\u0627\u062A\u060C \u0627\u0644\u0645\u062A\u0627\u0628\u0639\u0627\u062A\u060C \u0648\u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u0625\u062F\u0627\u0631\u0629.",
+      url: "/",
+      tag: `test-push-${Date.now()}`
+    });
+    res.json({ success: result.sent > 0, ...result });
+  } catch (e) {
+    res.status(500).json({ error: e?.message || "Failed to send test push" });
+  }
+});
+router17.get("/push/cron-reengage", async (req, res) => {
+  try {
+    const cronSecret = (process.env.CRON_SECRET || "").trim();
+    const authHeader = String(req.headers["authorization"] || "").trim();
+    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    const summary = await runInactivityReengagementSweep({ inactiveDays: 5 });
+    res.json({ ok: true, ...summary });
+  } catch (e) {
+    req.log.error(e);
+    res.status(500).json({ error: e?.message || "Cron sweep failed" });
+  }
+});
+var push_default = router17;
+
+// api-server/src/routes/index.ts
+var router18 = (0, import_express18.Router)();
+router18.use(health_default);
+router18.use(gemini_default);
+router18.use(geminiImages_default);
+router18.use(upload_default);
+router18.use(users_default);
+router18.use(novels_default);
+router18.use(chapters_default);
+router18.use(follows_default);
+router18.use(library_default);
+router18.use(progress_default);
+router18.use(comments_default);
+router18.use(characters_default);
+router18.use(sitemap_default);
+router18.use(externalApi_default);
+router18.use(notifications_default);
+router18.use(moderation_default);
+router18.use(push_default);
+var routes_default = router18;
 
 // api-server/src/lib/logger.ts
 var import_pino = __toESM(require("pino"), 1);
@@ -4483,7 +5069,7 @@ var logger = (0, import_pino.default)({
 });
 
 // api-server/src/app.ts
-var app = (0, import_express18.default)();
+var app = (0, import_express19.default)();
 var didRunStartupRestore = false;
 app.use(
   (0, import_pino_http.default)({
@@ -4505,8 +5091,8 @@ app.use(
   })
 );
 app.use((0, import_cors.default)());
-app.use(import_express18.default.json({ limit: "15mb" }));
-app.use(import_express18.default.urlencoded({ extended: true, limit: "15mb" }));
+app.use(import_express19.default.json({ limit: "15mb" }));
+app.use(import_express19.default.urlencoded({ extended: true, limit: "15mb" }));
 app.use("/api", health_default);
 app.use("/api", gemini_default);
 app.use("/api", geminiImages_default);
@@ -4582,9 +5168,9 @@ Sitemap: ${resolveBaseUrl(req)}/sitemap.xml
 
 // server.ts
 init_schema();
-var import_drizzle_orm14 = require("drizzle-orm");
+var import_drizzle_orm15 = require("drizzle-orm");
 async function startServer() {
-  const app2 = (0, import_express19.default)();
+  const app2 = (0, import_express20.default)();
   const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3e3;
   app2.get("/dist_complete.zip", (req, res) => {
     const filePath = import_path3.default.join(process.cwd(), "dist_complete.zip");
@@ -4613,7 +5199,7 @@ async function startServer() {
     app2.use(vite.middlewares);
   } else {
     const distPath = import_path3.default.join(process.cwd(), "dist");
-    app2.use(import_express19.default.static(distPath, { index: false }));
+    app2.use(import_express20.default.static(distPath, { index: false }));
     app2.get("*", async (req, res) => {
       try {
         const indexPath = import_path3.default.join(distPath, "index.html");
@@ -4624,7 +5210,7 @@ async function startServer() {
         }
         if (novelId) {
           try {
-            const rows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm14.eq)(novelsTable.id, novelId)).limit(1);
+            const rows = await novelsDb.select().from(novelsTable).where((0, import_drizzle_orm15.eq)(novelsTable.id, novelId)).limit(1);
             if (rows.length > 0) {
               const novel = rows[0];
               if (novel.status !== "published") {

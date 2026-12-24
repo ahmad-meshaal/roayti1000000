@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '@workspace/db';
 import { followsTable, usersTable } from '@workspace/db/schema';
 import { eq, and } from 'drizzle-orm';
+import { createNotificationAndPush } from '../lib/webPush';
 
 const router = Router();
 
@@ -30,6 +31,19 @@ router.post('/follows', async (req, res) => {
     const existing = await db.select().from(followsTable).where(and(eq(followsTable.followerUid, followerUid), eq(followsTable.followedUid, followedUid))).limit(1);
     if (existing.length) return res.json(existing[0]);
     const inserted = await db.insert(followsTable).values({ followerUid, followedUid, id: req.body.id || crypto.randomUUID() }).returning();
+    if (followerUid !== followedUid) {
+      const followerRows = await db.select({ displayName: usersTable.displayName }).from(usersTable).where(eq(usersTable.uid, followerUid)).limit(1).catch(() => []);
+      const followerName = followerRows[0]?.displayName || 'قارئ جديد';
+      await createNotificationAndPush({
+        uid: followedUid,
+        type: 'new_follower',
+        title: 'متابع جديد لرواياتك! 👤',
+        body: `قام «${followerName}» بمتابعة حسابك على منصة روايتي.`,
+        url: '/?view=dashboard',
+        actorUid: followerUid,
+        actorName: followerName,
+      }).catch(() => {});
+    }
     res.status(201).json(inserted[0]);
   } catch (e: any) {
     req.log.error(e);

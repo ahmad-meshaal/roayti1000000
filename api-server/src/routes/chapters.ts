@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { novelsDb } from '@workspace/db';
-import { chaptersTable } from '@workspace/db/schema';
+import { chaptersTable, novelsTable } from '@workspace/db/schema';
 import { eq, and, asc } from 'drizzle-orm';
 import { sanitizeIslamicContent } from '../lib/sanitizer';
+import { notifyFollowersOfNovelEvent } from '../lib/webPush';
 
 const router = Router();
 
@@ -55,6 +56,20 @@ router.post('/novels/:novelId/chapters', async (req, res) => {
       createdAt: new Date(),
       updatedAt: new Date(),
     }).returning();
+
+    const novelRows = await novelsDb.select().from(novelsTable).where(eq(novelsTable.id, req.params.novelId)).limit(1).catch(() => []);
+    const parentNovel = novelRows[0];
+    if (parentNovel && parentNovel.status === 'published' && parentNovel.authorUid) {
+      await notifyFollowersOfNovelEvent({
+        authorUid: parentNovel.authorUid,
+        authorName: parentNovel.authorName || '',
+        novelId: req.params.novelId,
+        novelTitle: sanitizeIslamicContent(parentNovel.title),
+        chapterTitle: sanitizeIslamicContent(inserted[0].title),
+        kind: 'new_chapter',
+      }).catch(() => {});
+    }
+
     res.status(201).json(inserted[0]);
   } catch (e: any) {
     req.log.error(e);

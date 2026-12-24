@@ -2,6 +2,11 @@ import { Router } from 'express';
 import { db } from '@workspace/db';
 import { notificationsTable, usersTable } from '@workspace/db/schema';
 import { eq, desc, and, gte, inArray } from 'drizzle-orm';
+import {
+  recordUserActivity,
+  sendPushToUser,
+  sendPushToAllSubscribers,
+} from '../lib/webPush';
 
 const router = Router();
 
@@ -19,6 +24,7 @@ router.get('/notifications', async (req, res) => {
   try {
     const { uid } = req.query as { uid: string };
     if (!uid) return res.status(400).json({ error: 'uid required' });
+    recordUserActivity(uid).catch(() => {});
     const rows = await db
       .select()
       .from(notificationsTable)
@@ -56,6 +62,13 @@ router.post('/notifications', async (req, res) => {
         createdAt: new Date(),
       })
       .returning();
+
+    await sendPushToUser(uid, {
+      title,
+      body: body || '',
+      url: novelId ? `/?novelId=${encodeURIComponent(novelId)}` : '/',
+      tag: type || 'general',
+    }).catch(() => {});
 
     res.status(201).json(inserted[0]);
   } catch (e: any) {
@@ -106,6 +119,13 @@ router.post('/notifications/admin-send', async (req, res) => {
         await db.insert(notificationsTable).values(chunk);
       }
 
+      await sendPushToAllSubscribers({
+        title,
+        body,
+        url: '/',
+        tag: `admin-broadcast-${Date.now()}`,
+      }).catch(() => {});
+
       return res.json({
         success: true,
         count: allUsers.length,
@@ -130,6 +150,13 @@ router.post('/notifications/admin-send', async (req, res) => {
         createdAt: new Date(),
       })
       .returning();
+
+    await sendPushToUser(targetUid, {
+      title,
+      body,
+      url: '/',
+      tag: `admin-msg-${Date.now()}`,
+    }).catch(() => {});
 
     res.status(201).json({
       success: true,
@@ -219,6 +246,14 @@ router.post('/notifications/welcome', async (req, res) => {
       .insert(notificationsTable)
       .values({ uid, type: 'welcome', title: g.title, body: g.body, id: req.body.id || crypto.randomUUID() })
       .returning();
+
+    await sendPushToUser(uid, {
+      title: g.title,
+      body: g.body,
+      url: '/',
+      tag: 'welcome-weekly',
+    }).catch(() => {});
+
     res.status(201).json({ created: true, notification: inserted[0] });
   } catch (e: any) {
     req.log.error(e);

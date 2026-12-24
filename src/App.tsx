@@ -29,6 +29,14 @@ import { TermsOfServiceView } from './components/TermsOfServiceView';
 import { FaqView } from './components/FaqView';
 import { Footer } from './components/Footer';
 import { NotificationBell } from './components/NotificationBell';
+import {
+  isCurrentDeviceSubscribed,
+  subscribeToMobilePush,
+  unsubscribeFromMobilePush,
+  sendTestMobilePush,
+  isIosDevice,
+  isStandalonePwa,
+} from './lib/push';
 
 // --- Error Handling & Boundary ---
 
@@ -201,6 +209,7 @@ import {
   Code,
   ShieldAlert,
   Crown,
+  Bell,
 } from 'lucide-react';
 import { motion, AnimatePresence } from './lib/motion';
 import Markdown from 'react-markdown';
@@ -915,7 +924,7 @@ const ProfileView = ({
           )}
           {currentUserId && currentUserId === uid && (
             <>
-              <NotificationBell currentUserId={currentUserId} userDisplayName={profile?.displayName || t('unknown_author')} novels={userNovels || []} follows={[]} onNavigateView={(v, extraId) => { if (extraId && v === 'profile') { onOpenProfile(extraId); return; } setView(v); }} isMobileProfile={true} />
+              <NotificationBell currentUserId={currentUserId} userDisplayName={profile?.displayName || t('unknown_author')} novels={userNovels || []} follows={[]} onNavigateView={(v, extraId) => { if (extraId && v === 'profile') { onOpenProfile(extraId); return; } if (extraId && v === 'novel') { api.getNovel(extraId).then(n => { if (n) { window.location.href = `/?novelId=${encodeURIComponent(extraId)}`; } }).catch(() => {}); return; } setView(v); }} isMobileProfile={true} />
               <button 
                 onClick={() => setView('settings')}
                 className="monochrome-button-outline p-2 rounded-full active:scale-90"
@@ -2598,7 +2607,7 @@ function MainApp({ clerkUser, isClerkLoaded, clerkSignOut }: { clerkUser?: any, 
                 {!(view === 'profile' && selectedProfileUid && selectedProfileUid !== effectiveUserId) && (
                   <button onClick={() => setView('settings')} className={`transition-all ${view === 'settings' ? 'font-bold' : 'opacity-40 hover:opacity-100'}`}><Settings size={18} /></button>
                 )}
-                <NotificationBell currentUserId={effectiveUserId} userDisplayName={userProfile?.displayName} novels={novels} follows={follows} onNavigateView={(v) => setView(v)} />
+                <NotificationBell currentUserId={effectiveUserId} userDisplayName={userProfile?.displayName} novels={novels} follows={follows} onNavigateView={(v, extraId) => { if (extraId && v === 'novel') { api.getNovel(extraId).then(n => { if (n) { setSelectedNovel(n as Novel); setView('novel'); } }).catch(() => {}); return; } if (extraId && v === 'profile') { setSelectedProfileUid(extraId); setView('profile'); return; } setView(v); }} />
                 <div className="h-4 w-px bg-black/5"></div>
                 <button 
                   onClick={() => changeLanguage(i18n.language === 'ar' ? 'en' : 'ar')}
@@ -5557,8 +5566,19 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
   const [customAiKey, setCustomAiKey] = useState(() => getCustomGeminiApiKey());
   const [hasSavedAiKey, setHasSavedAiKey] = useState(() => getCustomGeminiApiKey().length >= 15);
   const [verifyingAiKey, setVerifyingAiKey] = useState(false);
+  const [mobilePushActive, setMobilePushActive] = useState(false);
+  const [mobilePushBusy, setMobilePushBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState(false);
+
+  useEffect(() => {
+    const syncPush = () => {
+      isCurrentDeviceSubscribed().then(setMobilePushActive).catch(() => {});
+    };
+    syncPush();
+    window.addEventListener('roayti-push-updated', syncPush);
+    return () => window.removeEventListener('roayti-push-updated', syncPush);
+  }, []);
 
   // Admin Control Center States (properly at top level)
   const [adminNotifyMode, setAdminNotifyMode] = useState<'broadcast' | 'direct'>('direct');
@@ -6142,6 +6162,74 @@ const SettingsView = ({ profile, onUpdateProfile, showToast, setView, isAdmin, o
               </span>
             )}
           </div>
+        </div>
+      </div>
+
+      <div className="monochrome-card mb-8 border border-black/15">
+        <h3 className="mb-2 font-bold flex items-center gap-2 text-base">
+          <Bell size={18} /> إشعارات الجوال (حتى عند إغلاق المتصفح)
+        </h3>
+        <p className="text-xs text-black/70 mb-4 leading-relaxed">
+          فعّل إشعارات الجوال ليصلك تنبيه فوري على شاشة جوالك عند نزول رواية أو فصل جديد لمن تتابعهم، أو عند وصول تعليق أو إعجاب أو متابعة جديدة أو رسالة تذكير إذا غبت عن الموقع.
+        </p>
+        {isIosDevice() && !isStandalonePwa() && (
+          <p className="text-[11px] bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-3 py-2 mb-3">
+            لمستخدمي الآيفون (iOS): اضغط زر المشاركة (⬆) في Safari ثم اختر «إضافة إلى الشاشة الرئيسية» وافتح التطبيق لتفعيل إشعارات الجوال.
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={mobilePushBusy}
+            onClick={async () => {
+              setMobilePushBusy(true);
+              try {
+                if (mobilePushActive) {
+                  await unsubscribeFromMobilePush();
+                  setMobilePushActive(false);
+                  showToast('تم إيقاف إشعارات الجوال على هذا الجهاز', 'success');
+                } else {
+                  const res = await subscribeToMobilePush(profile?.uid);
+                  setMobilePushActive(res.ok);
+                  showToast(res.message, res.ok ? 'success' : 'error');
+                }
+              } catch (err: any) {
+                showToast(err?.message || 'تعذر تفعيل إشعارات الجوال', 'error');
+              } finally {
+                setMobilePushBusy(false);
+              }
+            }}
+            className="monochrome-button px-5 py-2 text-xs disabled:opacity-50 cursor-pointer"
+          >
+            {mobilePushBusy
+              ? 'جاري التنفيذ...'
+              : mobilePushActive
+                ? '✓ إشعارات الجوال مفعّلة (إيقاف)'
+                : 'تفعيل إشعارات الجوال الآن'}
+          </button>
+          {mobilePushActive && profile?.uid && (
+            <button
+              type="button"
+              disabled={mobilePushBusy}
+              onClick={async () => {
+                setMobilePushBusy(true);
+                try {
+                  const r = await sendTestMobilePush(profile.uid);
+                  showToast(
+                    r.ok ? 'تم إرسال إشعار تجريبي إلى جوالك ✓' : 'لم يتم العثور على اشتراك نشط لهذا الجهاز',
+                    r.ok ? 'success' : 'error'
+                  );
+                } catch {
+                  showToast('تعذر إرسال الإشعار التجريبي', 'error');
+                } finally {
+                  setMobilePushBusy(false);
+                }
+              }}
+              className="monochrome-button-outline px-4 py-2 text-xs cursor-pointer"
+            >
+              إرسال إشعار تجريبي للجوال
+            </button>
+          )}
         </div>
       </div>
 

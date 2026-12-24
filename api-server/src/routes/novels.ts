@@ -9,6 +9,7 @@ import {
   isImageAlreadyVerifiedClean,
   triggerBackgroundModerationSweep,
 } from '../lib/imageModeration';
+import { createNotificationAndPush, notifyFollowersOfNovelEvent } from '../lib/webPush';
 
 const router = Router();
 
@@ -130,6 +131,15 @@ router.post('/novels', async (req, res) => {
     }).returning();
 
     queueNovelCoverForReviewInBackground(inserted[0], extraApiKey);
+    if (inserted[0]?.status === 'published' && inserted[0]?.authorUid) {
+      await notifyFollowersOfNovelEvent({
+        authorUid: inserted[0].authorUid,
+        authorName: inserted[0].authorName || '',
+        novelId: inserted[0].id,
+        novelTitle: sanitizeIslamicContent(inserted[0].title),
+        kind: 'new_novel',
+      }).catch(() => {});
+    }
     res.status(201).json(inserted[0]);
   } catch (e: any) {
     req.log.error(e);
@@ -146,6 +156,9 @@ router.put('/novels/:id', async (req, res) => {
     if (data.title) data.title = sanitizeIslamicContent(data.title);
     if (data.summary) data.summary = sanitizeIslamicContent(data.summary);
 
+    const prevRows = await novelsDb.select({ status: novelsTable.status }).from(novelsTable).where(eq(novelsTable.id, req.params.id)).limit(1).catch(() => []);
+    const prevStatus = prevRows[0]?.status;
+
     const rows = await novelsDb.update(novelsTable)
       .set({ ...data, updatedAt: new Date() })
       .where(eq(novelsTable.id, req.params.id))
@@ -153,6 +166,15 @@ router.put('/novels/:id', async (req, res) => {
     if (!rows.length) return res.status(404).json({ error: 'Novel not found' });
 
     queueNovelCoverForReviewInBackground(rows[0], extraApiKey);
+    if (prevStatus !== 'published' && rows[0]?.status === 'published' && rows[0]?.authorUid) {
+      await notifyFollowersOfNovelEvent({
+        authorUid: rows[0].authorUid,
+        authorName: rows[0].authorName || '',
+        novelId: rows[0].id,
+        novelTitle: sanitizeIslamicContent(rows[0].title),
+        kind: 'new_novel',
+      }).catch(() => {});
+    }
     res.json(rows[0]);
   } catch (e: any) {
     req.log.error(e);
@@ -187,7 +209,23 @@ router.post('/novels/:id/like', async (req, res) => {
       return res.json({ liked: false });
     }
     await db.insert(likesTable).values({ novelId: req.params.id, uid });
-    await novelsDb.update(novelsTable).set({ likesCount: sql`${novelsTable.likesCount} + 1` }).where(eq(novelsTable.id, req.params.id));
+    const updatedNovelRows = await novelsDb.update(novelsTable).set({ likesCount: sql`${novelsTable.likesCount} + 1` }).where(eq(novelsTable.id, req.params.id)).returning();
+    const likedNovel = updatedNovelRows[0];
+    if (likedNovel?.authorUid && likedNovel.authorUid !== uid) {
+      const likerRows = await db.select({ displayName: usersTable.displayName }).from(usersTable).where(eq(usersTable.uid, uid)).limit(1).catch(() => []);
+      const likerName = likerRows[0]?.displayName || 'قارئ';
+      await createNotificationAndPush({
+        uid: likedNovel.authorUid,
+        type: 'novel_like',
+        title: `❤️ إعجاب جديد بروايتك «${likedNovel.title}»`,
+        body: `أُعجب «${likerName}» بروايتك «${likedNovel.title}».`,
+        url: `/?novelId=${encodeURIComponent(req.params.id)}`,
+        actorUid: uid,
+        actorName: likerName,
+        novelId: req.params.id,
+        novelTitle: likedNovel.title,
+      }).catch(() => {});
+    }
     res.json({ liked: true });
   } catch (e: any) {
     req.log.error(e);

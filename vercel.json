@@ -7,11 +7,32 @@
       "maxDuration": 60
     }
   },
+  "crons": [
+    {
+      "path": "/api/push/cron-reengage",
+      "schedule": "0 12 * * *"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
+      ]
+    },
+    {
+      "source": "/manifest.json",
+      "headers": [
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" }
+      ]
+    }
+  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/sitemap.xml", "destination": "/api/index" },
     { "source": "/sitemap.html", "destination": "/api/index" },
     { "source": "/sitemap-view", "destination": "/api/index" },
-    { "source": "/((?!api(?:/|$)|assets/|sitemap\\.xml$|sitemap\\.html$|sitemap-view$).*)", "destination": "/index.html" }
+    { "source": "/((?!api(?:/|$)|assets/|sw\\.js$|manifest\\.json$|ads\\.txt$|robots\\.txt$|pwa-|favicon|apple-touch-icon|sitemap\\.xml$|sitemap\\.html$|sitemap-view$).*)", "destination": "/index.html" }
   ]
 }

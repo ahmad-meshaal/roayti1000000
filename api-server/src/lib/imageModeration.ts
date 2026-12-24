@@ -9,6 +9,7 @@ import {
   notificationsTable,
 } from "@workspace/db/schema";
 import { or, ilike, eq, sql } from "drizzle-orm";
+import { sendPushToUser, sendPushToUsers } from "./webPush";
 
 /**
  * Pure solid #000000 black 64x64 PNG data URI used ONLY when admin approves removing a prohibited image.
@@ -464,6 +465,13 @@ export async function sendClientRemovalNotice({
         createdAt: new Date(),
       })
       .catch((err: any) => console.warn("[Moderation] Error sending user notice:", err));
+
+    await sendPushToUser(userUid, {
+      title: userTitle,
+      body: USER_MODERATION_REMOVAL_MESSAGE,
+      url: "/?view=settings",
+      tag: `moderation-${userUid}`,
+    }).catch(() => {});
   } catch (err) {
     console.warn("[Moderation] sendClientRemovalNotice failed:", err);
   }
@@ -583,6 +591,18 @@ export async function queueImageForAdminApproval({
           createdAt: new Date(),
         })
         .catch((err: any) => console.warn("[Moderation] Error inserting admin alert:", err));
+    }
+
+    if (adminUsers.length > 0) {
+      await sendPushToUsers(
+        adminUsers.map((a) => a.uid),
+        {
+          title: adminTitle,
+          body: adminBody,
+          url: "/?view=settings",
+          tag: `admin-mod-${requestId}`,
+        }
+      ).catch(() => {});
     }
 
     console.log(

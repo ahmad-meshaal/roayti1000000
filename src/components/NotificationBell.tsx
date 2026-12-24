@@ -1,15 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
-  Bell, Check, Trash2, Heart, Users, Sparkles, TrendingUp, Calendar, 
-  ExternalLink, CheckCircle2, BookOpen, Clock, AlertCircle, ShieldAlert, Crown, MessageSquare
+  Bell, BellRing, Check, Trash2, Heart, Users, Sparkles, TrendingUp, Calendar, 
+  ExternalLink, CheckCircle2, BookOpen, Clock, AlertCircle, ShieldAlert, Crown, MessageSquare, Smartphone
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Novel, Follow } from '../types';
 import * as api from '../lib/api';
+import {
+  isCurrentDeviceSubscribed,
+  subscribeToMobilePush,
+  unsubscribeFromMobilePush,
+  syncMobilePushAndHeartbeat,
+} from '../lib/push';
 
 export interface AppNotification {
   id: string;
-  type: 'welcome_weekly' | 'new_follower' | 'novel_milestone' | 'system' | 'admin_message' | 'admin_moderation_alert' | 'moderation_notice';
+  type: 'welcome_weekly' | 'new_follower' | 'novel_milestone' | 'system' | 'admin_message' | 'admin_moderation_alert' | 'moderation_notice' | 'new_novel' | 'new_chapter' | 'new_comment' | 'novel_like' | 'reengagement';
   titleAr: string;
   titleEn: string;
   messageAr: string;
@@ -18,6 +24,7 @@ export interface AppNotification {
   read: boolean;
   link?: string;
   actionView?: string;
+  novelId?: string;
   isServer?: boolean;
   actorUid?: string;
   actorPhoto?: string;
@@ -46,7 +53,25 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const isAr = i18n.language === 'ar';
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushLoading, setPushLoading] = useState(false);
+  const [pushStatusMsg, setPushStatusMsg] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  const refreshPushState = async () => {
+    const active = await isCurrentDeviceSubscribed();
+    setPushSubscribed(active);
+  };
+
+  useEffect(() => {
+    refreshPushState();
+    syncMobilePushAndHeartbeat(safeUserId || undefined);
+    const onPushUpdated = () => {
+      refreshPushState();
+    };
+    window.addEventListener('roayti-push-updated', onPushUpdated);
+    return () => window.removeEventListener('roayti-push-updated', onPushUpdated);
+  }, [safeUserId]);
 
   const safeUserId = currentUserId || '';
   const storageKey = safeUserId 
@@ -170,6 +195,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
               messageEn: s.body,
               createdAt: s.createdAt ? new Date(s.createdAt).getTime() : now,
               read: !!s.read,
+              novelId: s.novelId || undefined,
               isServer: true,
               actorUid: s.actorUid || undefined,
               actorPhoto: s.actorPhoto || undefined,
@@ -293,6 +319,10 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const handleNotificationClick = (item: AppNotification) => {
     markSingleAsRead(item.id, item.isServer);
     setIsOpen(false);
+    if (item.novelId && onNavigateView) {
+      onNavigateView('novel', item.novelId);
+      return;
+    }
     if (item.type === 'moderation_notice' && onNavigateView) {
       onNavigateView('settings');
       return;
@@ -378,6 +408,57 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
             </div>
           </div>
 
+          {/* Mobile Push Toggle Banner */}
+          <div className="px-4 py-2.5 border-b border-black/5 bg-white flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Smartphone size={14} className={pushSubscribed ? 'text-emerald-600 shrink-0' : 'text-black/50 shrink-0'} />
+              <span className="text-[11px] font-bold text-gray-800 truncate">
+                {pushSubscribed
+                  ? (isAr ? 'إشعارات الجوال مفعّلة ✓' : 'Mobile push enabled ✓')
+                  : (isAr ? 'تفعيل إشعارات الجوال' : 'Enable mobile push')}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={pushLoading}
+              onClick={async () => {
+                setPushLoading(true);
+                setPushStatusMsg('');
+                try {
+                  if (pushSubscribed) {
+                    await unsubscribeFromMobilePush();
+                    setPushSubscribed(false);
+                    setPushStatusMsg(isAr ? 'تم إيقاف إشعارات هذا الجهاز' : 'Disabled on this device');
+                  } else {
+                    const res = await subscribeToMobilePush(safeUserId || undefined);
+                    setPushSubscribed(res.ok);
+                    setPushStatusMsg(res.message);
+                  }
+                } catch (err: any) {
+                  setPushStatusMsg(err?.message || (isAr ? 'تعذر التفعيل' : 'Failed'));
+                } finally {
+                  setPushLoading(false);
+                }
+              }}
+              className={`shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                pushSubscribed
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-black text-white hover:bg-neutral-800'
+              }`}
+            >
+              {pushLoading
+                ? '...'
+                : pushSubscribed
+                  ? (isAr ? 'إيقاف' : 'Turn off')
+                  : (isAr ? 'تفعيل الآن' : 'Enable')}
+            </button>
+          </div>
+          {pushStatusMsg && (
+            <div className="px-4 py-1.5 bg-amber-50 border-b border-amber-100 text-[10px] text-amber-900">
+              {pushStatusMsg}
+            </div>
+          )}
+
           {/* Notifications List */}
           <div className="max-h-80 overflow-y-auto divide-y divide-black/5">
             {notifications.length === 0 ? (
@@ -406,14 +487,23 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                 } else if (item.type === 'admin_message') {
                   Icon = Crown;
                   iconColor = "text-amber-700 bg-amber-50 border border-amber-200";
+                } else if (item.type === 'new_novel' || item.type === 'new_chapter') {
+                  Icon = BookOpen;
+                  iconColor = "text-indigo-700 bg-indigo-50 border border-indigo-200";
+                } else if (item.type === 'new_comment') {
+                  Icon = MessageSquare;
+                  iconColor = "text-sky-700 bg-sky-50 border border-sky-200";
+                } else if (item.type === 'novel_like') {
+                  Icon = Heart;
+                  iconColor = "text-rose-600 bg-rose-50 border border-rose-200";
                 } else if (item.type === 'new_follower') {
                   Icon = Users;
                   iconColor = "text-blue-600 bg-blue-50";
                 } else if (item.type === 'novel_milestone') {
                   Icon = TrendingUp;
                   iconColor = "text-emerald-600 bg-emerald-50";
-                } else if (item.type === 'welcome_weekly') {
-                  Icon = Calendar;
+                } else if (item.type === 'welcome_weekly' || item.type === 'reengagement') {
+                  Icon = BellRing;
                   iconColor = "text-amber-600 bg-amber-50";
                 }
 
