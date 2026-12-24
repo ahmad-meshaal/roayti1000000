@@ -438,28 +438,44 @@ export async function runTextWithModelDiscovery(
   throw lastErr || firstQuotaErr || new Error("No working Gemini text model found for this API key");
 }
 
+function stripNegatedVisualClauses(text: string): string {
+  return text
+    .replace(
+      /(?:^|[\s.,!؟،؛:()\-'"«»])(?:بدون|من دون|دون|بلا|خالي من|خالٍ من|خاليه من|خالية من|لا يوجد|لا يحتوي على|عدم وجود|without|no|zero|free of)\s+[^.,!؟،؛\n]{1,60}/giu,
+      " "
+    )
+    .trim();
+}
+
 export function containsDisallowedVisualRequest(text: string): string | null {
   if (!text || typeof text !== "string") return null;
-  const lower = text.toLowerCase();
+  const activeText = stripNegatedVisualClauses(text);
+  const lower = activeText.toLowerCase();
+  const b = "(?:^|[\\s.,!؟،؛:()\\-'\"«»])";
+  const a = "(?=$|[\\s.,!؟،؛:()\\-'\"«»])";
 
-  // القانون ١: ذوات الأرواح = الإنس والحيوان فقط (حتى لو مغطى الوجه أو مموّه أو رسم أو تمثال)
-  const livingBeingAr =
-    /(?:إنسان|انسان|بشر|أشخاص|اشخاص|شخصية|شخصيات|رجل|رجال|امرأة|امراة|نساء|فتاة|بنت|بنات|ولد|أولاد|شاب|شباب|طفل|طفلة|أطفال|وجه|وجوه|عيون|عينان|ملامح|يد بشرية|أجساد|جسد|جسم|محارب|فارس|ملك|ملكة|أمير|أميرة|ساحر|ساحرة|بورتريه|دبل على وجه|طمس وجه|تمويه وجه|حيوان|حيوانات|طير|طائر|طيور|حشرة|حشرات|سمك|سمكة|أسماك|ثعبان|أفعى|نسر|صقر|غراب|بومة|حمامة|أسد|نمر|فهد|ذئب|ثعلب|حصان|خيل|جمل|ناقة|قطة|قط|كلب|دب|غزال|تنين|وحش|مخلوق|كائن حي|ديناصور|عنكبوت|عقرب|تمثال إنسان|تمثال حيوان)/u;
+  // القانون ١: الشيء الوحيد الممنوع في ذوات الأرواح = رسم إنسان واضح أو حيوان واضح (بما في ذلك دبل/تغطية وجه الإنسان)
+  const livingBeingTokensAr =
+    "(?:[وفبكل]?(?:ال)?(?:إنسان|انسان|بشر|أشخاص|اشخاص|شخص|رجل|رجال|امرأة|امراة|نساء|فتاة|بنت|بنات|ولد|أولاد|شاب|شباب|طفل|طفلة|أطفال|وجوه|ملامح|أجساد|جسد|جسم بشري|محارب|فارس|أمير|أميرة|ساحر|ساحرة|بورتريه|حيوان|حيوانات|طائر|طيور|حشرة|حشرات|سمك|سمكة|أسماك|ثعبان|أفعى|نسر|صقر|غراب|بومة|حمامة|أسد|نمر|فهد|ذئب|ثعلب|حصان|خيول|جمل|ناقة|قطة|قطط|كلب|كلاب|دببة|غزال|تنين|وحش|مخلوق|كائن حي|ديناصور|عنكبوت|عقرب))";
+  const livingBeingBoundaryAr = new RegExp(`${b}${livingBeingTokensAr}${a}`, "u");
+  const obscuredHumanAr = /(?:دبل\s+على\s+وجه|طمس\s+وجه|تمويه\s+وجه|وجه\s+(?:إنسان|انسان|مغطى|مطمس|مموه)|تمثال\s+(?:إنسان|انسان|حيوان))/u;
+
   const livingBeingEn =
-    /\b(human|humans|person|people|man|men|woman|women|girl|girls|boy|boys|child|children|kid|kids|portrait|face|faces|eyes|human hand|human body|silhouette of a person|warrior|knight|king|queen|prince|princess|wizard|witch|animal|animals|bird|birds|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|horses|cat|dog|fish|snake|dragon|monster|creature|living being|dinosaur|insect|butterfly|spider|blurred face|censored face|masked face|statue of a human|statue of an animal)\b/i;
+    /\b(human|humans|person|people|man|men|woman|women|girl|girls|boy|boys|child|children|kid|kids|portrait|human face|faces|human body|warrior|knight|prince|princess|wizard|witch|animal|animals|bird|birds|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|horses|cat|cats|dog|dogs|fish|snake|dragon|monster|creature|living being|dinosaur|insect|butterfly|spider|blurred face|censored face|masked face|statue of a human|statue of an animal)\b/i;
 
-  if (livingBeingAr.test(text) || livingBeingEn.test(lower)) {
-    return "⛔ ممنوع حسب القوانين: الصورة تحتوي على ذوات أرواح (إنسان أو حيوان، ولا يُقبل التمويه أو التغطية على الوجه). مسموح بكل ما عدا ذلك من الطبيعة والجمادات والمباني.";
+  if (livingBeingBoundaryAr.test(activeText) || obscuredHumanAr.test(activeText) || livingBeingEn.test(lower)) {
+    return "⛔ الشيء الوحيد الممنوع (ذوات أرواح) هو رسم إنسان واضح أو حيوان واضح (ولا يُقبل طمس أو دبل على وجه الإنسان). أما أي جماد مثل الكنبة والطاولة والأثاث والمباني والطبيعة فعادي ومسموح 100%.";
   }
 
   // القانون ٢: الشرك أو شيء حرام أو مخالف للدين
   const shirkOrHaramAr =
-    /(?:صنم|أصنام|وثن|أوثان|إله|آلهة|الهة|تأليه|ألوهية|صليب|صلبان|كنيسة|طلاسم|سحر أسود|طقوس سحر|استهزاء|سخرية|إساءة للدين|قرآن ممزق|مسجد محترق|خمر|خمور|مسكرات|نبيذ|كحول|قمار|عري|عارية|عاري|تبرج|إغراء|إباحي|شيطان|إبليس)/u;
+    new RegExp(`${b}(?:[وفبكل]?(?:ال)?(?:صنم|أصنام|وثن|أوثان|آلهة|الهة|تأليه|ألوهية|صليب|صلبان|طلاسم|خمر|خمور|مسكرات|نبيذ|كحول|قمار|عري|عارية|عاري|تبرج|إغراء|إباحي|شيطان|إبليس))${a}`, "u");
+  const shirkPhrasesAr = /(?:سحر\s+أسود|طقوس\s+سحر|استهزاء\s+بالدين|سخرية\s+من\s+الدين|إساءة\s+للدين)/u;
   const shirkOrHaramEn =
     /\b(idol|idols|pagan|god|gods|goddess|deity|crucifix|cross symbol|pentagram|occult|satanic|witchcraft ritual|mockery of religion|blasphemy|alcohol|wine|beer|whiskey|gambling|nude|naked|nsfw|erotic|porn|demon|devil)\b/i;
 
-  if (shirkOrHaramAr.test(text) || shirkOrHaramEn.test(lower) || containsShirkOrProhibited(text)) {
-    return "⛔ ممنوع حسب القوانين: الوصف يتضمن شركاً أو شيئاً محرماً أو مخالفاً للدين. الباقي كله مباح ومسموح.";
+  if (shirkOrHaramAr.test(activeText) || shirkPhrasesAr.test(activeText) || shirkOrHaramEn.test(lower) || containsShirkOrProhibited(activeText)) {
+    return "⛔ ممنوع حسب القوانين: الوصف يتضمن شركاً أو شيئاً محرماً أو مخالفاً للدين. الباقي كله من الجمادات والأثاث والطبيعة مسموح.";
   }
 
   return null;

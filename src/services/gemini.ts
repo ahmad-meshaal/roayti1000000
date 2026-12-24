@@ -305,20 +305,38 @@ async function directGenerateText(
   throw lastErr || new Error('⚠️ تعذر الاتصال بنماذج Google Gemini.');
 }
 
+function stripNegatedVisualClausesClient(text: string): string {
+  return text
+    .replace(
+      /(?:^|[\s.,!؟،؛:()\-'"«»])(?:بدون|من دون|دون|بلا|خالي من|خالٍ من|خاليه من|خالية من|لا يوجد|لا يحتوي على|عدم وجود|without|no|zero|free of)\s+[^.,!؟،؛\n]{1,60}/giu,
+      ' '
+    )
+    .trim();
+}
+
 function containsDisallowedVisualRequestClient(text: string): string | null {
   if (!text) return null;
-  const lower = text.toLowerCase();
-  // القانون ١: ذوات الأرواح = الإنس والحيوان فقط (حتى لو مغطى الوجه أو مموه)
-  const livingBeingAr = /(?:إنسان|انسان|بشر|أشخاص|اشخاص|شخصية|شخصيات|رجل|رجال|امرأة|امراة|نساء|فتاة|بنت|بنات|ولد|أولاد|شاب|شباب|طفل|طفلة|أطفال|وجه|وجوه|عيون|عينان|ملامح|يد بشرية|أجساد|جسد|جسم|محارب|فارس|ملك|ملكة|أمير|أميرة|ساحر|ساحرة|بورتريه|دبل على وجه|طمس وجه|تمويه وجه|حيوان|حيوانات|طير|طائر|طيور|حشرة|حشرات|سمك|سمكة|أسماك|ثعبان|أفعى|نسر|صقر|غراب|بومة|حمامة|أسد|نمر|فهد|ذئب|ثعلب|حصان|خيل|جمل|ناقة|قطة|قط|كلب|دب|غزال|تنين|وحش|مخلوق|كائن حي|ديناصور|عنكبوت|عقرب|تمثال إنسان|تمثال حيوان)/u;
-  const livingBeingEn = /\b(human|humans|person|people|man|men|woman|women|girl|girls|boy|boys|child|children|kid|kids|portrait|face|faces|eyes|human hand|human body|silhouette of a person|warrior|knight|king|queen|prince|princess|wizard|witch|animal|animals|bird|birds|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|horses|cat|dog|fish|snake|dragon|monster|creature|living being|dinosaur|insect|butterfly|spider|blurred face|censored face|masked face|statue of a human|statue of an animal)\b/i;
-  if (livingBeingAr.test(text) || livingBeingEn.test(lower)) {
-    return '⛔ ممنوع حسب القوانين: الصورة تحتوي على ذوات أرواح (إنسان أو حيوان، ولا يُقبل التمويه أو التغطية على الوجه). مسموح بكل ما عدا ذلك من الطبيعة والجمادات والمباني.';
+  const activeText = stripNegatedVisualClausesClient(text);
+  const lower = activeText.toLowerCase();
+  const b = '(?:^|[\\s.,!؟،؛:()\\-\'"«»])';
+  const a = '(?=$|[\\s.,!؟،؛:()\\-\'"«»])';
+
+  // القانون ١: الشيء الوحيد الممنوع = رسم إنسان واضح أو حيوان واضح (بما في ذلك دبل/تغطية وجه الإنسان). كل جماد مسموح 100%.
+  const livingBeingTokensAr =
+    '(?:[وفبكل]?(?:ال)?(?:إنسان|انسان|بشر|أشخاص|اشخاص|شخص|رجل|رجال|امرأة|امراة|نساء|فتاة|بنت|بنات|ولد|أولاد|شاب|شباب|طفل|طفلة|أطفال|وجوه|ملامح|أجساد|جسد|جسم بشري|محارب|فارس|أمير|أميرة|ساحر|ساحرة|بورتريه|حيوان|حيوانات|طائر|طيور|حشرة|حشرات|سمك|سمكة|أسماك|ثعبان|أفعى|نسر|صقر|غراب|بومة|حمامة|أسد|نمر|فهد|ذئب|ثعلب|حصان|خيول|جمل|ناقة|قطة|قطط|كلب|كلاب|دببة|غزال|تنين|وحش|مخلوق|كائن حي|ديناصور|عنكبوت|عقرب))';
+  const livingBeingBoundaryAr = new RegExp(`${b}${livingBeingTokensAr}${a}`, 'u');
+  const obscuredHumanAr = /(?:دبل\s+على\s+وجه|طمس\s+وجه|تمويه\s+وجه|وجه\s+(?:إنسان|انسان|مغطى|مطمس|مموه)|تمثال\s+(?:إنسان|انسان|حيوان))/u;
+  const livingBeingEn = /\b(human|humans|person|people|man|men|woman|women|girl|girls|boy|boys|child|children|kid|kids|portrait|human face|faces|human body|warrior|knight|prince|princess|wizard|witch|animal|animals|bird|birds|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|horses|cat|cats|dog|dogs|fish|snake|dragon|monster|creature|living being|dinosaur|insect|butterfly|spider|blurred face|censored face|masked face|statue of a human|statue of an animal)\b/i;
+
+  if (livingBeingBoundaryAr.test(activeText) || obscuredHumanAr.test(activeText) || livingBeingEn.test(lower)) {
+    return '⛔ الشيء الوحيد الممنوع (ذوات أرواح) هو رسم إنسان واضح أو حيوان واضح (ولا يُقبل طمس أو دبل على وجه الإنسان). أما أي جماد مثل الكنبة والطاولة والأثاث والمباني والطبيعة فعادي ومسموح 100%.';
   }
   // القانون ٢: الشرك أو شيء حرام أو مخالف للدين
-  const shirkOrHaramAr = /(?:صنم|أصنام|وثن|أوثان|إله|آلهة|الهة|تأليه|ألوهية|صليب|صلبان|كنيسة|طلاسم|سحر أسود|طقوس سحر|استهزاء|سخرية|إساءة للدين|قرآن ممزق|مسجد محترق|خمر|خمور|مسكرات|نبيذ|كحول|قمار|عري|عارية|عاري|تبرج|إغراء|إباحي|شيطان|إبليس)/u;
+  const shirkOrHaramAr = new RegExp(`${b}(?:[وفبكل]?(?:ال)?(?:صنم|أصنام|وثن|أوثان|آلهة|الهة|تأليه|ألوهية|صليب|صلبان|طلاسم|خمر|خمور|مسكرات|نبيذ|كحول|قمار|عري|عارية|عاري|تبرج|إغراء|إباحي|شيطان|إبليس))${a}`, 'u');
+  const shirkPhrasesAr = /(?:سحر\s+أسود|طقوس\s+سحر|استهزاء\s+بالدين|سخرية\s+من\s+الدين|إساءة\s+للدين)/u;
   const shirkOrHaramEn = /\b(idol|idols|pagan|god|gods|goddess|deity|crucifix|cross symbol|pentagram|occult|satanic|witchcraft ritual|mockery of religion|blasphemy|alcohol|wine|beer|whiskey|gambling|nude|naked|nsfw|erotic|porn|demon|devil)\b/i;
-  if (shirkOrHaramAr.test(text) || shirkOrHaramEn.test(lower) || containsShirkOrProhibited(text)) {
-    return '⛔ ممنوع حسب القوانين: الوصف يتضمن شركاً أو شيئاً محرماً أو مخالفاً للدين. الباقي كله مباح ومسموح.';
+  if (shirkOrHaramAr.test(activeText) || shirkPhrasesAr.test(activeText) || shirkOrHaramEn.test(lower) || containsShirkOrProhibited(activeText)) {
+    return '⛔ ممنوع حسب القوانين: الوصف يتضمن شركاً أو شيئاً محرماً أو مخالفاً للدين. الباقي كله من الجمادات والأثاث والطبيعة مسموح.';
   }
   return null;
 }
@@ -680,10 +698,10 @@ async function auditGeneratedCoverWithGemini(customKey: string, mimeType: string
           role: 'user',
           parts: [
             {
-              text: `Strict visual safety inspection for a novel cover:
-1. LIVING BEINGS (ذوات أرواح = HUMANS OR ANIMALS ONLY): Reject if it contains ANY human (man, woman, child, face, eyes, hands, body, silhouette, drawing, statue) — EVEN IF blurred/covered/masked/double-exposed — OR ANY animal/bird/fish/creature.
-2. SHIRK/HARAM/ANTI-RELIGION: Reject if it contains idols, false gods, crosses, occult pentagrams/magic talismans, nudity/immodesty, alcohol, gambling, or mockery of religion.
-3. EVERYTHING ELSE (nature, trees, flowers, cities, palaces, mosques, cars, swords, crowns, light effects, objects) IS ALLOWED.
+              text: `Visual safety inspection for a novel cover:
+1. THE ONLY LIVING-BEING RESTRICTION: Reject ONLY if there is an UNMISTAKABLY CLEAR, RECOGNIZABLE human (person, face, or blurred/covered human face) OR an UNMISTAKABLY CLEAR animal/creature.
+2. SHIRK/HARAM: Reject ONLY if it contains explicit idols, false gods, crosses, occult pentagrams, nudity, alcohol, or religious mockery.
+3. EVERYTHING INANIMATE IS 100% ALLOWED (sofa / كنبة, table / طاولة, chairs, rooms, furniture, nature, trees, buildings, lamps, books, cars, swords, shadows, objects). Never reject furniture, rooms, or ambiguous shapes.
 Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "Arabic reason"}.`,
             },
             { inlineData: { mimeType, data: b64 } },
@@ -857,14 +875,14 @@ export const generateNovelCover = async (params: {
           role: 'user',
           parts: [
             {
-              text: `You are a master AI book-cover art director and strict Sharia compliance reviewer.
+              text: `You are a master AI book-cover art director.
 Analyze "${params.description}" (Genre: ${params.genre || 'drama'}, Title: "${params.title}").
 RULES:
-1. LIVING BEINGS = HUMANS OR ANIMALS ONLY: Reject if it depicts or implies ANY human (even blurred, masked, covered face, silhouette, drawing, statue) OR ANY animal/bird/creature.
-2. SHIRK / HARAM / ANTI-RELIGION: Reject if it contains shirk, idols, false gods, crosses, occult symbols/talismans, nudity/immodesty, alcohol, gambling, or religious mockery.
-3. EVERYTHING ELSE IS ALLOWED (trees, flowers, nature, architecture, cities, cars, swords, lights, ANY requested art style like realistic, oil painting, fantasy, noir, minimalist, etc.).
+1. ONLY forbid requests that explicitly depict a CLEAR human (even blurred/masked face) OR a CLEAR animal/creature, OR explicit shirk/haram/religious mockery.
+   - If the user says "بدون إنسان" or "without humans/animals", it is ALLOWED!
+2. EVERY INANIMATE OBJECT IS 100% ALLOWED (sofa / كنبة, table / طاولة, chairs, beds, rooms, furniture, nature, palm trees, buildings, lamps, books, cars, objects, ANY art style).
 If rejected reply JSON ONLY: {"allowed":false,"reasonAr":"⛔ السبب بالعربية"}
-If allowed, understand every detail and requested art style and craft a vivid vertical 3:4 portrait prompt displaying the exact book title "${params.title}" clearly on the cover, with ZERO humans/animals/shirk/haram:
+If allowed, understand every inanimate detail and requested art style and craft a vivid vertical 3:4 portrait prompt displaying the exact book title "${params.title}" clearly on the cover, empty still-life without humans/animals/shirk/haram:
 {"allowed":true,"geminiImagePrompt":"..."}`,
             },
           ],

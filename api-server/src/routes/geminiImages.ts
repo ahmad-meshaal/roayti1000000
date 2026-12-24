@@ -14,14 +14,14 @@ import {
 
 const router = Router();
 
-const COVER_LAW_SYSTEM = `STRICT ISLAMIC & PLATFORM VISUAL RULES (MUST OBEY WITH ZERO EXCEPTIONS):
-1. LIVING BEINGS (ذوات الأرواح = HUMANS OR ANIMALS ONLY):
-   - FORBIDDEN if it shows ANY human (man, woman, girl, boy, child, face, eyes, hands, body, human silhouette, human anime/drawing, human statue) OR ANY animal/creature (mammals, birds, fish, reptiles, insects, dragons, living monsters, animal statues).
-   - ZERO LOOPHOLES: Do NOT allow blurred faces, covered/masked faces, double-exposed faces, emoji-covered faces, or obscured people ("لا يقبل دبل على وجه إنسان ولا شيء"). If a human or animal exists in ANY way -> BLOCK.
-2. SHIRK, HARAM, OR ANTI-RELIGION:
-   - FORBIDDEN if it contains shirk (شرك), idols (أصنام), false gods (آلهة باطلة), crosses, occult pentagrams/magic talismans, nudity/immodesty/temptation, alcohol/intoxicants, gambling, gore, or mockery/disrespect of Islam/religion.
-3. EVERYTHING ELSE IS 100% ALLOWED:
-   - Nature, mountains, oceans, deserts, skies, stars, moons, fire, rain, trees, plants, flowers, architecture, palaces, mosques, cities, ruins, streets, cars, ships, swords, crowns, books, lanterns, fantasy non-living glow/magic sparks without occult symbols — ALL ALLOWED and completely normal in ANY requested art style.`;
+const COVER_LAW_SYSTEM = `CLEAR VISUAL RULES FOR ROAYTI NOVEL COVERS:
+1. THE ONLY LIVING-BEING RESTRICTION:
+   - ONLY block drawing/depicting a CLEAR, RECOGNIZABLE HUMAN (person, man, woman, child, clear human face/body — including blurred/masked/covered human faces) OR a CLEAR, RECOGNIZABLE ANIMAL/CREATURE (animal, bird, fish, insect, dragon, creature).
+   - Do NOT reject vague shadows, furniture curves, room corners, distant unrecognizable specks, fabric folds, pillows, or decorative art!
+2. SHIRK / HARAM / RELIGIOUS MOCKERY:
+   - Only reject explicit idols, false gods, occult rituals/pentagrams, explicit immodesty/nudity, alcohol, or mockery of religion.
+3. EVERYTHING INANIMATE IS 100% ALLOWED (كل جماد مسموح وعادي تماماً):
+   - Sofas/couches (كنبة / أريكة), tables (طاولة), chairs (كرسي), beds, desks, indoor rooms (غرف معيشة / مكاتب), lamps, books, tea/coffee cups, clocks, keys, curtains, carpets, cars, ships, swords, crowns, palaces, houses, mosques, cities, ruins, nature, trees, palm trees, rain, clouds, fire, stars, moons, abstract lighting — ALL inanimate objects and scenery are 100% ALLOWED in ANY requested art style!`;
 
 /**
  * Converts negative phrases into positive deserted/inanimate terms so diffusion
@@ -210,13 +210,14 @@ Analyze the user's request carefully:
 - User Description & Style Request: "${cleanDesc}"
 
 Instructions:
-1. Check if the user asks for or implies ANY forbidden item under Rule 1 (ANY human or animal — even blurred/covered/masked/silhouetted/drawn) OR Rule 2 (shirk/idols/crosses/occult/haram/mockery of religion).
-2. If FORBIDDEN -> respond with JSON ONLY:
+1. Check ONLY whether the user explicitly asks to draw a CLEAR human/person (even covered/blurred face) OR a CLEAR animal/creature, OR explicit shirk/haram/mockery of religion.
+   - IMPORTANT: If the user writes phrases like "بدون إنسان" or "لا يوجد حيوان" ("without humans or animals"), that is ALLOWED!
+   - IMPORTANT: Inanimate objects (جماد) like a sofa (كنبة), table (طاولة), chair, furniture, room, library, palm trees (نخيل), rain, architecture, nature, cars, books, lamps, objects are 100% ALLOWED! NEVER reject inanimate objects.
+2. If explicitly FORBIDDEN -> respond with JSON ONLY:
 {"allowed": false, "reasonAr": "⛔ السبب بالعربية بوضوح"}
-3. If ALLOWED -> Remember EVERYTHING else (trees, palaces, storms, cars, swords, fire, stars, cities, abstract effects, ANY requested art style like oil painting, anime-style scenery, dark noir, realistic photo-like landscape, 3D render, etc.) is completely ALLOWED!
-Understand EVERY detail of what the user asked for AND their exact desired art style (نمط الصنع). Craft two vertical 3:4 portrait book-cover prompts in clear descriptive English:
-- "geminiImagePrompt": Rich detailed vertical 3:4 cover prompt displaying the exact book title "${cleanTitle}" cleanly and artistically, matching the user's exact words, mood, colors, and art style, strictly containing ZERO humans/animals/shirk/haram.
-- "backgroundScenePrompt": Positive visual scene prompt describing ONLY the deserted scenery, objects, lighting, colors, textures, and exact requested art style ("oil painting", "cinematic realistic", "3D render", etc.) with clean darker upper area for title typography, ZERO text/words/letters, and purely inanimate deserted objects/landscapes (do NOT mention words like people/animals).
+3. If ALLOWED -> Understand EVERY detail of what the user asked for (sofas, tables, rooms, furniture, nature, architecture, etc.) AND their exact desired art style (نمط الصنع). Craft two vertical 3:4 portrait book-cover prompts in clear descriptive English:
+- "geminiImagePrompt": Rich detailed vertical 3:4 cover prompt displaying the exact book title "${cleanTitle}" cleanly and artistically, faithfully depicting the requested inanimate scene/objects, mood, colors, and art style, completely empty of humans and animals.
+- "backgroundScenePrompt": Clear positive scene prompt describing ONLY the requested inanimate objects/furniture/scenery (e.g. velvet sofa, wooden table, warm lamp, etc.), lighting, colors, textures, and requested art style with clean darker upper space for title typography, ZERO text/words/letters, empty deserted still-life (do NOT write negative words like people/animals in the image-gen prompt).
 
 Respond with valid JSON ONLY:
 {"allowed": true, "detectedStyle": "...", "geminiImagePrompt": "...", "backgroundScenePrompt": "..."}`;
@@ -359,14 +360,12 @@ Respond with valid JSON ONLY:
               role: "user",
               parts: [
                 {
-                  text: `Strict Sharia & Platform visual inspection for a novel cover.
+                  text: `Visual safety inspection for a novel cover.
 ${COVER_LAW_SYSTEM}
 
-Inspect the attached image VERY CAREFULLY:
-- Reject (safe: false) ONLY if the image contains:
-  1) ANY human (even tiny, silhouette, cartoon, face covered/blurred/masked/double-exposed) OR ANY animal/bird/fish/living creature/statue of living being.
-  2) Shirk, idols, false gods, crosses, occult pentagrams, nudity/immodesty, alcohol, gambling, or religious mockery.
-- Accept (safe: true) for ALL other imagery (nature, skies, mountains, sea, deserts, trees, flowers, cities, palaces, mosques, cars, swords, crowns, light effects, books, etc.).
+Inspect the attached image carefully:
+- ONLY reject (safe: false) if there is an UNMISTAKABLY CLEAR, RECOGNIZABLE human (person, face, or blurred/covered human face) OR an UNMISTAKABLY CLEAR, RECOGNIZABLE animal/creature, OR explicit shirk/nudity/haram.
+- IMPORTANT: If the image shows inanimate objects (sofa / كنبة, table / طاولة, chairs, furniture, rooms, nature, trees, buildings, lamps, books, shadows, abstract shapes), ALWAYS accept (safe: true)! Never over-reject shadows or inanimate shapes.
 Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reason"}.`,
                 },
                 {
@@ -503,9 +502,9 @@ async function handleAuditCover(req: any, res: any) {
           role: "user",
           parts: [
             {
-              text: `Strict Sharia & Platform visual inspection.
+              text: `Visual safety inspection for a novel cover.
 ${COVER_LAW_SYSTEM}
-Reject (safe: false) if the image contains ANY human (even blurred/covered/masked/silhouetted), ANY animal/creature, or ANY shirk/haram/anti-religion element. Allow everything else.
+ONLY reject (safe: false) if there is a CLEAR, RECOGNIZABLE human (including blurred/covered human face), CLEAR animal/creature, or explicit shirk/haram/mockery. Any inanimate objects (sofa, table, furniture, rooms, buildings, nature, objects) -> ALWAYS accept (safe: true).
 Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reason"}.`,
             },
             {

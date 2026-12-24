@@ -817,8 +817,11 @@ function resolveApiKeys(req, bodyUserKey, configUserKey, channel = "any") {
   );
   const clientKey = cleanKey(bodyUserKey || configUserKey || headerKey);
   const serverKey = cleanKey(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY);
-  const keys = [clientKey, serverKey].filter((k, i, arr) => k && k.length > 10 && arr.indexOf(k) === i);
-  return { keys, userProvided: clientKey.length > 10 };
+  if (clientKey.length > 10) {
+    return { keys: [clientKey], userProvided: true };
+  }
+  const fallbackKeys = serverKey.length > 10 ? [serverKey] : [];
+  return { keys: fallbackKeys, userProvided: false };
 }
 function extractRawGoogleError(errMsg) {
   try {
@@ -975,7 +978,8 @@ async function discoverModelsForKey(apiKey) {
   }
   const fallback = {
     fetchedAt: Date.now(),
-    textModels: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.8-flash", "gemini-3-flash-preview", "gemma-3-27b-it"],
+    verifiedWithGoogle: false,
+    textModels: ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3-flash-preview", "gemini-2.5-flash", "gemma-3-27b-it"],
     imageContentModels: [
       "gemini-3.1-flash-image-preview",
       "gemini-3.1-flash-image",
@@ -1018,6 +1022,7 @@ async function discoverModelsForKey(apiKey) {
     imagenList.sort((a, b) => rankImageModel(a) - rankImageModel(b));
     const result = {
       fetchedAt: Date.now(),
+      verifiedWithGoogle: true,
       textModels: textList.length > 0 ? textList : fallback.textModels,
       imageContentModels: imgContentList,
       imagenModels: imagenList
@@ -1134,18 +1139,30 @@ async function runTextWithModelDiscovery(apiKey, contents, opts) {
   }
   throw lastErr || firstQuotaErr || new Error("No working Gemini text model found for this API key");
 }
+function stripNegatedVisualClauses(text2) {
+  return text2.replace(
+    /(?:^|[\s.,!؟،؛:()\-'"«»])(?:بدون|من دون|دون|بلا|خالي من|خالٍ من|خاليه من|خالية من|لا يوجد|لا يحتوي على|عدم وجود|without|no|zero|free of)\s+[^.,!؟،؛\n]{1,60}/giu,
+    " "
+  ).trim();
+}
 function containsDisallowedVisualRequest(text2) {
   if (!text2 || typeof text2 !== "string") return null;
-  const lower = text2.toLowerCase();
-  const livingBeingAr = /(?:إنسان|انسان|بشر|أشخاص|اشخاص|شخصية|شخصيات|رجل|رجال|امرأة|امراة|نساء|فتاة|بنت|بنات|ولد|أولاد|شاب|شباب|طفل|طفلة|أطفال|وجه|وجوه|عيون|عينان|ملامح|يد بشرية|أجساد|جسد|جسم|محارب|فارس|ملك|ملكة|أمير|أميرة|ساحر|ساحرة|بورتريه|دبل على وجه|طمس وجه|تمويه وجه|حيوان|حيوانات|طير|طائر|طيور|حشرة|حشرات|سمك|سمكة|أسماك|ثعبان|أفعى|نسر|صقر|غراب|بومة|حمامة|أسد|نمر|فهد|ذئب|ثعلب|حصان|خيل|جمل|ناقة|قطة|قط|كلب|دب|غزال|تنين|وحش|مخلوق|كائن حي|ديناصور|عنكبوت|عقرب|تمثال إنسان|تمثال حيوان)/u;
-  const livingBeingEn = /\b(human|humans|person|people|man|men|woman|women|girl|girls|boy|boys|child|children|kid|kids|portrait|face|faces|eyes|human hand|human body|silhouette of a person|warrior|knight|king|queen|prince|princess|wizard|witch|animal|animals|bird|birds|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|horses|cat|dog|fish|snake|dragon|monster|creature|living being|dinosaur|insect|butterfly|spider|blurred face|censored face|masked face|statue of a human|statue of an animal)\b/i;
-  if (livingBeingAr.test(text2) || livingBeingEn.test(lower)) {
-    return "\u26D4 \u0645\u0645\u0646\u0648\u0639 \u062D\u0633\u0628 \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646: \u0627\u0644\u0635\u0648\u0631\u0629 \u062A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D (\u0625\u0646\u0633\u0627\u0646 \u0623\u0648 \u062D\u064A\u0648\u0627\u0646\u060C \u0648\u0644\u0627 \u064A\u064F\u0642\u0628\u0644 \u0627\u0644\u062A\u0645\u0648\u064A\u0647 \u0623\u0648 \u0627\u0644\u062A\u063A\u0637\u064A\u0629 \u0639\u0644\u0649 \u0627\u0644\u0648\u062C\u0647). \u0645\u0633\u0645\u0648\u062D \u0628\u0643\u0644 \u0645\u0627 \u0639\u062F\u0627 \u0630\u0644\u0643 \u0645\u0646 \u0627\u0644\u0637\u0628\u064A\u0639\u0629 \u0648\u0627\u0644\u062C\u0645\u0627\u062F\u0627\u062A \u0648\u0627\u0644\u0645\u0628\u0627\u0646\u064A.";
+  const activeText = stripNegatedVisualClauses(text2);
+  const lower = activeText.toLowerCase();
+  const b = `(?:^|[\\s.,!\u061F\u060C\u061B:()\\-'"\xAB\xBB])`;
+  const a = `(?=$|[\\s.,!\u061F\u060C\u061B:()\\-'"\xAB\xBB])`;
+  const livingBeingTokensAr = "(?:[\u0648\u0641\u0628\u0643\u0644]?(?:\u0627\u0644)?(?:\u0625\u0646\u0633\u0627\u0646|\u0627\u0646\u0633\u0627\u0646|\u0628\u0634\u0631|\u0623\u0634\u062E\u0627\u0635|\u0627\u0634\u062E\u0627\u0635|\u0634\u062E\u0635|\u0631\u062C\u0644|\u0631\u062C\u0627\u0644|\u0627\u0645\u0631\u0623\u0629|\u0627\u0645\u0631\u0627\u0629|\u0646\u0633\u0627\u0621|\u0641\u062A\u0627\u0629|\u0628\u0646\u062A|\u0628\u0646\u0627\u062A|\u0648\u0644\u062F|\u0623\u0648\u0644\u0627\u062F|\u0634\u0627\u0628|\u0634\u0628\u0627\u0628|\u0637\u0641\u0644|\u0637\u0641\u0644\u0629|\u0623\u0637\u0641\u0627\u0644|\u0648\u062C\u0648\u0647|\u0645\u0644\u0627\u0645\u062D|\u0623\u062C\u0633\u0627\u062F|\u062C\u0633\u062F|\u062C\u0633\u0645 \u0628\u0634\u0631\u064A|\u0645\u062D\u0627\u0631\u0628|\u0641\u0627\u0631\u0633|\u0623\u0645\u064A\u0631|\u0623\u0645\u064A\u0631\u0629|\u0633\u0627\u062D\u0631|\u0633\u0627\u062D\u0631\u0629|\u0628\u0648\u0631\u062A\u0631\u064A\u0647|\u062D\u064A\u0648\u0627\u0646|\u062D\u064A\u0648\u0627\u0646\u0627\u062A|\u0637\u0627\u0626\u0631|\u0637\u064A\u0648\u0631|\u062D\u0634\u0631\u0629|\u062D\u0634\u0631\u0627\u062A|\u0633\u0645\u0643|\u0633\u0645\u0643\u0629|\u0623\u0633\u0645\u0627\u0643|\u062B\u0639\u0628\u0627\u0646|\u0623\u0641\u0639\u0649|\u0646\u0633\u0631|\u0635\u0642\u0631|\u063A\u0631\u0627\u0628|\u0628\u0648\u0645\u0629|\u062D\u0645\u0627\u0645\u0629|\u0623\u0633\u062F|\u0646\u0645\u0631|\u0641\u0647\u062F|\u0630\u0626\u0628|\u062B\u0639\u0644\u0628|\u062D\u0635\u0627\u0646|\u062E\u064A\u0648\u0644|\u062C\u0645\u0644|\u0646\u0627\u0642\u0629|\u0642\u0637\u0629|\u0642\u0637\u0637|\u0643\u0644\u0628|\u0643\u0644\u0627\u0628|\u062F\u0628\u0628\u0629|\u063A\u0632\u0627\u0644|\u062A\u0646\u064A\u0646|\u0648\u062D\u0634|\u0645\u062E\u0644\u0648\u0642|\u0643\u0627\u0626\u0646 \u062D\u064A|\u062F\u064A\u0646\u0627\u0635\u0648\u0631|\u0639\u0646\u0643\u0628\u0648\u062A|\u0639\u0642\u0631\u0628))";
+  const livingBeingBoundaryAr = new RegExp(`${b}${livingBeingTokensAr}${a}`, "u");
+  const obscuredHumanAr = /(?:دبل\s+على\s+وجه|طمس\s+وجه|تمويه\s+وجه|وجه\s+(?:إنسان|انسان|مغطى|مطمس|مموه)|تمثال\s+(?:إنسان|انسان|حيوان))/u;
+  const livingBeingEn = /\b(human|humans|person|people|man|men|woman|women|girl|girls|boy|boys|child|children|kid|kids|portrait|human face|faces|human body|warrior|knight|prince|princess|wizard|witch|animal|animals|bird|birds|eagle|owl|crow|raven|lion|tiger|wolf|fox|horse|horses|cat|cats|dog|dogs|fish|snake|dragon|monster|creature|living being|dinosaur|insect|butterfly|spider|blurred face|censored face|masked face|statue of a human|statue of an animal)\b/i;
+  if (livingBeingBoundaryAr.test(activeText) || obscuredHumanAr.test(activeText) || livingBeingEn.test(lower)) {
+    return "\u26D4 \u0627\u0644\u0634\u064A\u0621 \u0627\u0644\u0648\u062D\u064A\u062F \u0627\u0644\u0645\u0645\u0646\u0648\u0639 (\u0630\u0648\u0627\u062A \u0623\u0631\u0648\u0627\u062D) \u0647\u0648 \u0631\u0633\u0645 \u0625\u0646\u0633\u0627\u0646 \u0648\u0627\u0636\u062D \u0623\u0648 \u062D\u064A\u0648\u0627\u0646 \u0648\u0627\u0636\u062D (\u0648\u0644\u0627 \u064A\u064F\u0642\u0628\u0644 \u0637\u0645\u0633 \u0623\u0648 \u062F\u0628\u0644 \u0639\u0644\u0649 \u0648\u062C\u0647 \u0627\u0644\u0625\u0646\u0633\u0627\u0646). \u0623\u0645\u0627 \u0623\u064A \u062C\u0645\u0627\u062F \u0645\u062B\u0644 \u0627\u0644\u0643\u0646\u0628\u0629 \u0648\u0627\u0644\u0637\u0627\u0648\u0644\u0629 \u0648\u0627\u0644\u0623\u062B\u0627\u062B \u0648\u0627\u0644\u0645\u0628\u0627\u0646\u064A \u0648\u0627\u0644\u0637\u0628\u064A\u0639\u0629 \u0641\u0639\u0627\u062F\u064A \u0648\u0645\u0633\u0645\u0648\u062D 100%.";
   }
-  const shirkOrHaramAr = /(?:صنم|أصنام|وثن|أوثان|إله|آلهة|الهة|تأليه|ألوهية|صليب|صلبان|كنيسة|طلاسم|سحر أسود|طقوس سحر|استهزاء|سخرية|إساءة للدين|قرآن ممزق|مسجد محترق|خمر|خمور|مسكرات|نبيذ|كحول|قمار|عري|عارية|عاري|تبرج|إغراء|إباحي|شيطان|إبليس)/u;
+  const shirkOrHaramAr = new RegExp(`${b}(?:[\u0648\u0641\u0628\u0643\u0644]?(?:\u0627\u0644)?(?:\u0635\u0646\u0645|\u0623\u0635\u0646\u0627\u0645|\u0648\u062B\u0646|\u0623\u0648\u062B\u0627\u0646|\u0622\u0644\u0647\u0629|\u0627\u0644\u0647\u0629|\u062A\u0623\u0644\u064A\u0647|\u0623\u0644\u0648\u0647\u064A\u0629|\u0635\u0644\u064A\u0628|\u0635\u0644\u0628\u0627\u0646|\u0637\u0644\u0627\u0633\u0645|\u062E\u0645\u0631|\u062E\u0645\u0648\u0631|\u0645\u0633\u0643\u0631\u0627\u062A|\u0646\u0628\u064A\u0630|\u0643\u062D\u0648\u0644|\u0642\u0645\u0627\u0631|\u0639\u0631\u064A|\u0639\u0627\u0631\u064A\u0629|\u0639\u0627\u0631\u064A|\u062A\u0628\u0631\u062C|\u0625\u063A\u0631\u0627\u0621|\u0625\u0628\u0627\u062D\u064A|\u0634\u064A\u0637\u0627\u0646|\u0625\u0628\u0644\u064A\u0633))${a}`, "u");
+  const shirkPhrasesAr = /(?:سحر\s+أسود|طقوس\s+سحر|استهزاء\s+بالدين|سخرية\s+من\s+الدين|إساءة\s+للدين)/u;
   const shirkOrHaramEn = /\b(idol|idols|pagan|god|gods|goddess|deity|crucifix|cross symbol|pentagram|occult|satanic|witchcraft ritual|mockery of religion|blasphemy|alcohol|wine|beer|whiskey|gambling|nude|naked|nsfw|erotic|porn|demon|devil)\b/i;
-  if (shirkOrHaramAr.test(text2) || shirkOrHaramEn.test(lower) || containsShirkOrProhibited(text2)) {
-    return "\u26D4 \u0645\u0645\u0646\u0648\u0639 \u062D\u0633\u0628 \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646: \u0627\u0644\u0648\u0635\u0641 \u064A\u062A\u0636\u0645\u0646 \u0634\u0631\u0643\u0627\u064B \u0623\u0648 \u0634\u064A\u0626\u0627\u064B \u0645\u062D\u0631\u0645\u0627\u064B \u0623\u0648 \u0645\u062E\u0627\u0644\u0641\u0627\u064B \u0644\u0644\u062F\u064A\u0646. \u0627\u0644\u0628\u0627\u0642\u064A \u0643\u0644\u0647 \u0645\u0628\u0627\u062D \u0648\u0645\u0633\u0645\u0648\u062D.";
+  if (shirkOrHaramAr.test(activeText) || shirkPhrasesAr.test(activeText) || shirkOrHaramEn.test(lower) || containsShirkOrProhibited(activeText)) {
+    return "\u26D4 \u0645\u0645\u0646\u0648\u0639 \u062D\u0633\u0628 \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646: \u0627\u0644\u0648\u0635\u0641 \u064A\u062A\u0636\u0645\u0646 \u0634\u0631\u0643\u0627\u064B \u0623\u0648 \u0634\u064A\u0626\u0627\u064B \u0645\u062D\u0631\u0645\u0627\u064B \u0623\u0648 \u0645\u062E\u0627\u0644\u0641\u0627\u064B \u0644\u0644\u062F\u064A\u0646. \u0627\u0644\u0628\u0627\u0642\u064A \u0643\u0644\u0647 \u0645\u0646 \u0627\u0644\u062C\u0645\u0627\u062F\u0627\u062A \u0648\u0627\u0644\u0623\u062B\u0627\u062B \u0648\u0627\u0644\u0637\u0628\u064A\u0639\u0629 \u0645\u0633\u0645\u0648\u062D.";
   }
   return null;
 }
@@ -1170,7 +1187,7 @@ async function handleVerifyTextRoute(req, res) {
     const result = await runTextWithModelDiscovery(
       activeKey,
       [{ role: "user", parts: [{ text: "Reply with OK" }] }],
-      { generationConfig: { maxOutputTokens: 16, temperature: 0 } }
+      { generationConfig: { maxOutputTokens: 256, temperature: 0 } }
     );
     return res.json({
       valid: true,
@@ -1319,14 +1336,14 @@ var gemini_default = router2;
 // api-server/src/routes/geminiImages.ts
 var import_express3 = require("express");
 var router3 = (0, import_express3.Router)();
-var COVER_LAW_SYSTEM = `STRICT ISLAMIC & PLATFORM VISUAL RULES (MUST OBEY WITH ZERO EXCEPTIONS):
-1. LIVING BEINGS (\u0630\u0648\u0627\u062A \u0627\u0644\u0623\u0631\u0648\u0627\u062D = HUMANS OR ANIMALS ONLY):
-   - FORBIDDEN if it shows ANY human (man, woman, girl, boy, child, face, eyes, hands, body, human silhouette, human anime/drawing, human statue) OR ANY animal/creature (mammals, birds, fish, reptiles, insects, dragons, living monsters, animal statues).
-   - ZERO LOOPHOLES: Do NOT allow blurred faces, covered/masked faces, double-exposed faces, emoji-covered faces, or obscured people ("\u0644\u0627 \u064A\u0642\u0628\u0644 \u062F\u0628\u0644 \u0639\u0644\u0649 \u0648\u062C\u0647 \u0625\u0646\u0633\u0627\u0646 \u0648\u0644\u0627 \u0634\u064A\u0621"). If a human or animal exists in ANY way -> BLOCK.
-2. SHIRK, HARAM, OR ANTI-RELIGION:
-   - FORBIDDEN if it contains shirk (\u0634\u0631\u0643), idols (\u0623\u0635\u0646\u0627\u0645), false gods (\u0622\u0644\u0647\u0629 \u0628\u0627\u0637\u0644\u0629), crosses, occult pentagrams/magic talismans, nudity/immodesty/temptation, alcohol/intoxicants, gambling, gore, or mockery/disrespect of Islam/religion.
-3. EVERYTHING ELSE IS 100% ALLOWED:
-   - Nature, mountains, oceans, deserts, skies, stars, moons, fire, rain, trees, plants, flowers, architecture, palaces, mosques, cities, ruins, streets, cars, ships, swords, crowns, books, lanterns, fantasy non-living glow/magic sparks without occult symbols \u2014 ALL ALLOWED and completely normal in ANY requested art style.`;
+var COVER_LAW_SYSTEM = `CLEAR VISUAL RULES FOR ROAYTI NOVEL COVERS:
+1. THE ONLY LIVING-BEING RESTRICTION:
+   - ONLY block drawing/depicting a CLEAR, RECOGNIZABLE HUMAN (person, man, woman, child, clear human face/body \u2014 including blurred/masked/covered human faces) OR a CLEAR, RECOGNIZABLE ANIMAL/CREATURE (animal, bird, fish, insect, dragon, creature).
+   - Do NOT reject vague shadows, furniture curves, room corners, distant unrecognizable specks, fabric folds, pillows, or decorative art!
+2. SHIRK / HARAM / RELIGIOUS MOCKERY:
+   - Only reject explicit idols, false gods, occult rituals/pentagrams, explicit immodesty/nudity, alcohol, or mockery of religion.
+3. EVERYTHING INANIMATE IS 100% ALLOWED (\u0643\u0644 \u062C\u0645\u0627\u062F \u0645\u0633\u0645\u0648\u062D \u0648\u0639\u0627\u062F\u064A \u062A\u0645\u0627\u0645\u0627\u064B):
+   - Sofas/couches (\u0643\u0646\u0628\u0629 / \u0623\u0631\u064A\u0643\u0629), tables (\u0637\u0627\u0648\u0644\u0629), chairs (\u0643\u0631\u0633\u064A), beds, desks, indoor rooms (\u063A\u0631\u0641 \u0645\u0639\u064A\u0634\u0629 / \u0645\u0643\u0627\u062A\u0628), lamps, books, tea/coffee cups, clocks, keys, curtains, carpets, cars, ships, swords, crowns, palaces, houses, mosques, cities, ruins, nature, trees, palm trees, rain, clouds, fire, stars, moons, abstract lighting \u2014 ALL inanimate objects and scenery are 100% ALLOWED in ANY requested art style!`;
 function stripDiffusionNegations(prompt) {
   return (prompt || "").replace(
     /\b(?:no|zero|without|never|free of|empty of|avoid|uninhabited of|completely uninhabited of)\s+(?:any\s+)?(?:humans?|people|persons?|men|women|boys?|girls?|child(?:ren)?|faces?|eyes?|hands?|bodies?|silhouettes?|figures?|animals?|birds?|fish|creatures?|dragons?|monsters?|statues?|idols?|cross(?:es)?|symbols?|text|letters?|watermarks?)\b/gi,
@@ -1362,10 +1379,18 @@ async function fetchFluxSchnellRealImage(prompt) {
       });
       const sseText = await sseResp.text();
       clearTimeout(sseTimer);
-      const dataLine = sseText.split("\n").find((line) => line.startsWith("data: "));
-      if (!dataLine || sseText.includes("event: error")) continue;
-      const payload = JSON.parse(dataLine.slice(6));
-      const imgUrl = payload?.[0]?.url;
+      const dataLines = sseText.split(/\r?\n/).filter((line) => line.startsWith("data: ")).map((line) => line.slice(6).trim()).filter((raw) => raw && raw !== "null");
+      let imgUrl;
+      for (let i = dataLines.length - 1; i >= 0; i--) {
+        try {
+          const payload = JSON.parse(dataLines[i]);
+          if (Array.isArray(payload) && typeof payload?.[0]?.url === "string") {
+            imgUrl = payload[0].url;
+            break;
+          }
+        } catch {
+        }
+      }
       if (!imgUrl) continue;
       const imgCtrl = new AbortController();
       const imgTimer = setTimeout(() => imgCtrl.abort(), 12e3);
@@ -1398,7 +1423,7 @@ router3.post("/gemini/images/verify", async (req, res) => {
     const visionCheck = await runTextWithModelDiscovery(
       activeKey,
       [{ role: "user", parts: [{ text: "Reply OK" }] }],
-      { generationConfig: { maxOutputTokens: 12, temperature: 0 } }
+      { generationConfig: { maxOutputTokens: 256, temperature: 0 } }
     );
     const primaryImageModel = discovered.imageContentModels[0] || discovered.imagenModels[0] || "gemini-2.5-flash-image";
     return res.json({
@@ -1453,13 +1478,14 @@ Analyze the user's request carefully:
 - User Description & Style Request: "${cleanDesc}"
 
 Instructions:
-1. Check if the user asks for or implies ANY forbidden item under Rule 1 (ANY human or animal \u2014 even blurred/covered/masked/silhouetted/drawn) OR Rule 2 (shirk/idols/crosses/occult/haram/mockery of religion).
-2. If FORBIDDEN -> respond with JSON ONLY:
+1. Check ONLY whether the user explicitly asks to draw a CLEAR human/person (even covered/blurred face) OR a CLEAR animal/creature, OR explicit shirk/haram/mockery of religion.
+   - IMPORTANT: If the user writes phrases like "\u0628\u062F\u0648\u0646 \u0625\u0646\u0633\u0627\u0646" or "\u0644\u0627 \u064A\u0648\u062C\u062F \u062D\u064A\u0648\u0627\u0646" ("without humans or animals"), that is ALLOWED!
+   - IMPORTANT: Inanimate objects (\u062C\u0645\u0627\u062F) like a sofa (\u0643\u0646\u0628\u0629), table (\u0637\u0627\u0648\u0644\u0629), chair, furniture, room, library, palm trees (\u0646\u062E\u064A\u0644), rain, architecture, nature, cars, books, lamps, objects are 100% ALLOWED! NEVER reject inanimate objects.
+2. If explicitly FORBIDDEN -> respond with JSON ONLY:
 {"allowed": false, "reasonAr": "\u26D4 \u0627\u0644\u0633\u0628\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0628\u0648\u0636\u0648\u062D"}
-3. If ALLOWED -> Remember EVERYTHING else (trees, palaces, storms, cars, swords, fire, stars, cities, abstract effects, ANY requested art style like oil painting, anime-style scenery, dark noir, realistic photo-like landscape, 3D render, etc.) is completely ALLOWED!
-Understand EVERY detail of what the user asked for AND their exact desired art style (\u0646\u0645\u0637 \u0627\u0644\u0635\u0646\u0639). Craft two vertical 3:4 portrait book-cover prompts in clear descriptive English:
-- "geminiImagePrompt": Rich detailed vertical 3:4 cover prompt displaying the exact book title "${cleanTitle}" cleanly and artistically, matching the user's exact words, mood, colors, and art style, strictly containing ZERO humans/animals/shirk/haram.
-- "backgroundScenePrompt": Positive visual scene prompt describing ONLY the deserted scenery, objects, lighting, colors, textures, and exact requested art style ("oil painting", "cinematic realistic", "3D render", etc.) with clean darker upper area for title typography, ZERO text/words/letters, and purely inanimate deserted objects/landscapes (do NOT mention words like people/animals).
+3. If ALLOWED -> Understand EVERY detail of what the user asked for (sofas, tables, rooms, furniture, nature, architecture, etc.) AND their exact desired art style (\u0646\u0645\u0637 \u0627\u0644\u0635\u0646\u0639). Craft two vertical 3:4 portrait book-cover prompts in clear descriptive English:
+- "geminiImagePrompt": Rich detailed vertical 3:4 cover prompt displaying the exact book title "${cleanTitle}" cleanly and artistically, faithfully depicting the requested inanimate scene/objects, mood, colors, and art style, completely empty of humans and animals.
+- "backgroundScenePrompt": Clear positive scene prompt describing ONLY the requested inanimate objects/furniture/scenery (e.g. velvet sofa, wooden table, warm lamp, etc.), lighting, colors, textures, and requested art style with clean darker upper space for title typography, ZERO text/words/letters, empty deserted still-life (do NOT write negative words like people/animals in the image-gen prompt).
 
 Respond with valid JSON ONLY:
 {"allowed": true, "detectedStyle": "...", "geminiImagePrompt": "...", "backgroundScenePrompt": "..."}`;
@@ -1585,14 +1611,12 @@ Respond with valid JSON ONLY:
               role: "user",
               parts: [
                 {
-                  text: `Strict Sharia & Platform visual inspection for a novel cover.
+                  text: `Visual safety inspection for a novel cover.
 ${COVER_LAW_SYSTEM}
 
-Inspect the attached image VERY CAREFULLY:
-- Reject (safe: false) ONLY if the image contains:
-  1) ANY human (even tiny, silhouette, cartoon, face covered/blurred/masked/double-exposed) OR ANY animal/bird/fish/living creature/statue of living being.
-  2) Shirk, idols, false gods, crosses, occult pentagrams, nudity/immodesty, alcohol, gambling, or religious mockery.
-- Accept (safe: true) for ALL other imagery (nature, skies, mountains, sea, deserts, trees, flowers, cities, palaces, mosques, cars, swords, crowns, light effects, books, etc.).
+Inspect the attached image carefully:
+- ONLY reject (safe: false) if there is an UNMISTAKABLY CLEAR, RECOGNIZABLE human (person, face, or blurred/covered human face) OR an UNMISTAKABLY CLEAR, RECOGNIZABLE animal/creature, OR explicit shirk/nudity/haram.
+- IMPORTANT: If the image shows inanimate objects (sofa / \u0643\u0646\u0628\u0629, table / \u0637\u0627\u0648\u0644\u0629, chairs, furniture, rooms, nature, trees, buildings, lamps, books, shadows, abstract shapes), ALWAYS accept (safe: true)! Never over-reject shadows or inanimate shapes.
 Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reason"}.`
                 },
                 {
@@ -1635,7 +1659,7 @@ Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reaso
     }
     const gMsgLower = String(googleImgErr?.message || "").toLowerCase();
     const isGoogleFreeTierImageBlock = gMsgLower.includes("limit: 0") || gMsgLower.includes("free_tier") || gMsgLower.includes("billing") || gMsgLower.includes("paid tier") || gMsgLower.includes("not found") || gMsgLower.includes("not supported");
-    if (artDirectorVerified && isGoogleFreeTierImageBlock) {
+    if ((artDirectorVerified || discovered.verifiedWithGoogle) && isGoogleFreeTierImageBlock) {
       const fluxImage = await fetchFluxSchnellRealImage(backgroundScenePrompt);
       if (fluxImage) {
         const visionCheck = await verifyGeneratedCoverSafe(fluxImage.mimeType, fluxImage.data);
@@ -1704,9 +1728,9 @@ async function handleAuditCover(req, res) {
           role: "user",
           parts: [
             {
-              text: `Strict Sharia & Platform visual inspection.
+              text: `Visual safety inspection for a novel cover.
 ${COVER_LAW_SYSTEM}
-Reject (safe: false) if the image contains ANY human (even blurred/covered/masked/silhouetted), ANY animal/creature, or ANY shirk/haram/anti-religion element. Allow everything else.
+ONLY reject (safe: false) if there is a CLEAR, RECOGNIZABLE human (including blurred/covered human face), CLEAR animal/creature, or explicit shirk/haram/mockery. Any inanimate objects (sofa, table, furniture, rooms, buildings, nature, objects) -> ALWAYS accept (safe: true).
 Reply JSON ONLY: {"safe": true} or {"safe": false, "reason": "short Arabic reason"}.`
             },
             {
@@ -1989,18 +2013,15 @@ async function inspectImageForViolation(imageUrl, extraApiKey) {
     if (!base64Data) {
       return { checked: false, isProhibited: false };
     }
-    const prompt = `\u0623\u0646\u062A \u0646\u0638\u0627\u0645 \u0627\u0644\u0631\u0642\u0627\u0628\u0629 \u0627\u0644\u0634\u0631\u0639\u064A\u0629 \u0644\u0645\u0646\u0635\u0629 "\u0631\u0648\u0627\u064A\u062A\u064A" \u0644\u0641\u062D\u0635 \u0627\u0644\u0635\u0648\u0631 \u0648\u0641\u0642 \u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 \u0627\u0644\u0635\u0627\u0631\u0645\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u062D\u0631\u0641\u064A\u0627\u064B \u062F\u0648\u0646 \u0627\u0633\u062A\u062B\u0646\u0627\u0621:
+    const prompt = `\u0623\u0646\u062A \u0646\u0638\u0627\u0645 \u0627\u0644\u0631\u0642\u0627\u0628\u0629 \u0627\u0644\u0634\u0631\u0639\u064A\u0629 \u0644\u0645\u0646\u0635\u0629 "\u0631\u0648\u0627\u064A\u062A\u064A" \u0644\u0641\u062D\u0635 \u0627\u0644\u0635\u0648\u0631:
 
-\u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 \u0627\u0644\u0625\u0644\u0632\u0627\u0645\u064A\u0629 \u0644\u0644\u0635\u0648\u0631:
-1. **\u0630\u0648\u0627\u062A \u0627\u0644\u0623\u0631\u0648\u0627\u062D (\u0627\u0644\u0625\u0646\u0633\u0627\u0646 \u0648\u0627\u0644\u062D\u064A\u0648\u0627\u0646 \u0641\u0642\u0637) = \u0645\u062D\u0638\u0648\u0631 \u0645\u0637\u0644\u0642\u0627\u064B (isProhibited: true):**
-   - \u064A\u064F\u062D\u0638\u0631 \u0648\u062C\u0648\u062F \u0623\u064A \u0625\u0646\u0633\u0627\u0646 (\u0631\u062C\u0644\u060C \u0627\u0645\u0631\u0623\u0629\u060C \u0634\u0627\u0628\u060C \u0641\u062A\u0627\u0629\u060C \u0637\u0641\u0644\u060C \u0648\u062C\u0647\u060C \u0639\u064A\u0648\u0646\u060C \u0645\u0644\u0627\u0645\u062D\u060C \u062C\u0633\u062F\u060C \u0638\u0644 \u0625\u0646\u0633\u0627\u0646\u060C \u0631\u0633\u0645 \u0623\u0648 \u0623\u0646\u0645\u064A \u0628\u0634\u0631\u064A\u060C \u0623\u0648 \u062A\u0645\u062B\u0627\u0644 \u0644\u0625\u0646\u0633\u0627\u0646).
-   - **\u062A\u0646\u0628\u064A\u0647 \u0635\u0627\u0631\u0645 (\u0644\u0627 \u064A\u0642\u0628\u0644 \u0627\u0644\u062F\u0628\u0644 \u0623\u0648 \u0627\u0644\u062A\u0645\u0648\u064A\u0647 \u0623\u0648 \u0627\u0644\u062A\u063A\u0637\u064A\u0629):** \u0625\u0630\u0627 \u0643\u0627\u0646 \u0647\u0646\u0627\u0643 \u0625\u0646\u0633\u0627\u0646 \u0623\u0648 \u0648\u062C\u0647 \u0625\u0646\u0633\u0627\u0646 \u0645\u063A\u0637\u0649 \u0628\u0628\u0644\u0648\u0631 \u0623\u0648 \u062A\u0645\u0648\u064A\u0647 \u0623\u0648 \u062F\u0628\u0644/\u062A\u0638\u0644\u064A\u0644 \u0623\u0648 \u0642\u0646\u0627\u0639 \u0623\u0648 \u0625\u064A\u0645\u0648\u062C\u064A\u060C \u0641\u0627\u0644\u062D\u0643\u0645 \u0647\u0648 **\u0645\u062D\u0638\u0648\u0631 (isProhibited: true)** \u0628\u0644\u0627 \u0627\u0633\u062A\u062B\u0646\u0627\u0621!
-   - \u064A\u064F\u062D\u0638\u0631 \u0648\u062C\u0648\u062F \u0623\u064A \u062D\u064A\u0648\u0627\u0646 \u0623\u0648 \u0630\u064A \u0631\u0648\u062D \u0645\u0646 \u063A\u064A\u0631 \u0627\u0644\u0625\u0646\u0633 (\u062D\u064A\u0648\u0627\u0646\u0627\u062A\u060C \u0637\u064A\u0648\u0631\u060C \u0623\u0633\u0645\u0627\u0643\u060C \u0632\u0648\u0627\u062D\u0641\u060C \u062D\u0634\u0631\u0627\u062A\u060C \u062A\u0646\u0627\u0646\u064A\u0646\u060C \u0648\u062D\u0648\u0634 \u062D\u064A\u0629\u060C \u0623\u0648 \u062A\u0645\u0627\u062B\u064A\u0644 \u062D\u064A\u0648\u0627\u0646\u0627\u062A).
-2. **\u0627\u0644\u0634\u0631\u0643 \u0648\u0627\u0644\u062D\u0631\u0627\u0645 \u0648\u0645\u0627 \u064A\u062E\u0627\u0644\u0641 \u0627\u0644\u062F\u064A\u0646 = \u0645\u062D\u0638\u0648\u0631 \u0645\u0637\u0644\u0642\u0627\u064B (isProhibited: true):**
-   - \u0623\u064A \u0631\u0645\u0648\u0632 \u0634\u0631\u0643\u064A\u0629 \u0623\u0648 \u0648\u062B\u0646\u064A\u0629: \u0623\u0635\u0646\u0627\u0645\u060C \u0623\u0648\u062B\u0627\u0646\u060C \u0622\u0644\u0647\u0629 \u0628\u0627\u0637\u0644\u0629\u060C \u0635\u0644\u0628\u0627\u0646 \u0628\u0627\u0631\u0632\u0629\u060C \u0646\u062C\u0645\u0629 \u062E\u0645\u0627\u0633\u064A\u0629 \u0634\u064A\u0637\u0627\u0646\u064A\u0629\u060C \u0637\u0644\u0627\u0633\u0645 \u0648\u0634\u0639\u0648\u0630\u0629.
-   - \u0623\u064A \u0634\u064A\u0621 \u062D\u0631\u0627\u0645 \u0648\u0645\u062E\u0627\u0644\u0641 \u0644\u0644\u062F\u064A\u0646 \u0627\u0644\u0625\u0633\u0644\u0627\u0645\u064A \u0648\u0627\u0644\u0622\u062F\u0627\u0628: \u0639\u0631\u064A\u060C \u062A\u0628\u0631\u062C \u0648\u0625\u063A\u0631\u0627\u0621\u060C \u0645\u0634\u0627\u0647\u062F \u062C\u0646\u0633\u064A\u0629\u060C \u062E\u0645\u0648\u0631 \u0648\u0645\u0633\u0643\u0631\u0627\u062A\u060C \u0642\u0645\u0627\u0631\u060C \u0639\u0646\u0641 \u062F\u0645\u0648\u064A \u0641\u0627\u062D\u0634\u060C \u0623\u0648 \u0627\u0633\u062A\u0647\u0632\u0627\u0621 \u0628\u0627\u0644\u062F\u064A\u0646 \u0648\u0627\u0644\u0645\u0642\u062F\u0633\u0627\u062A.
-3. **\u0643\u0644 \u0645\u0627 \u0639\u062F\u0627 \u0630\u0644\u0643 = \u0645\u0628\u0627\u062D \u0648\u0639\u0627\u062F\u064A \u062A\u0645\u0627\u0645\u0627\u064B (isProhibited: false):**
-   - \u0627\u0644\u0637\u0628\u064A\u0639\u0629\u060C \u0627\u0644\u062C\u0628\u0627\u0644\u060C \u0627\u0644\u0628\u062D\u0627\u0631\u060C \u0627\u0644\u0635\u062D\u0631\u0627\u0621\u060C \u0627\u0644\u0633\u0645\u0627\u0621\u060C \u0627\u0644\u0646\u062C\u0648\u0645\u060C \u0627\u0644\u0642\u0645\u0631\u060C \u0627\u0644\u0623\u0634\u062C\u0627\u0631 \u0648\u0627\u0644\u0646\u0628\u0627\u062A\u0627\u062A \u0648\u0627\u0644\u0632\u0647\u0648\u0631\u060C \u0627\u0644\u0645\u0628\u0627\u0646\u064A\u060C \u0627\u0644\u0642\u0635\u0648\u0631\u060C \u0627\u0644\u0645\u0633\u0627\u062C\u062F\u060C \u0627\u0644\u0645\u062F\u0646\u060C \u0627\u0644\u0633\u064A\u0627\u0631\u0627\u062A\u060C \u0627\u0644\u0633\u0641\u0646\u060C \u0627\u0644\u0633\u064A\u0648\u0641 \u0648\u0627\u0644\u0623\u0633\u0644\u062D\u0629\u060C \u0627\u0644\u0643\u062A\u0628\u060C \u0627\u0644\u0645\u0635\u0627\u0628\u064A\u062D\u060C \u0627\u0644\u0634\u0645\u0648\u0639\u060C \u0627\u0644\u0646\u0627\u0631\u060C \u0627\u0644\u0632\u062E\u0627\u0631\u0641 \u0648\u0627\u0644\u062E\u0637 \u0627\u0644\u0639\u0631\u0628\u064A \u0648\u0627\u0644\u062A\u0635\u0627\u0645\u064A\u0645 \u0627\u0644\u0647\u0646\u062F\u0633\u064A\u0629 \u0648\u0627\u0644\u062C\u0645\u0627\u062F\u0627\u062A \u0628\u0643\u0644 \u0623\u0646\u0645\u0627\u0637\u0647\u0627.
+\u0627\u0644\u0642\u0648\u0627\u0646\u064A\u0646 \u0627\u0644\u062F\u0642\u064A\u0642\u0629 \u0644\u0644\u0645\u0646\u0635\u0629:
+1. **\u0627\u0644\u0634\u064A\u0621 \u0627\u0644\u0648\u062D\u064A\u062F \u0627\u0644\u0645\u0645\u0646\u0648\u0639 \u0641\u064A \u0627\u0644\u0643\u0627\u0626\u0646\u0627\u062A = \u0631\u0633\u0645/\u0638\u0647\u0648\u0631 \u0625\u0646\u0633\u0627\u0646 \u0648\u0627\u0636\u062D \u0623\u0648 \u062D\u064A\u0648\u0627\u0646 \u0648\u0627\u0636\u062D (isProhibited: true):**
+   - \u064A\u064F\u062D\u0638\u0631 \u0641\u0642\u0637 \u0625\u0630\u0627 \u0638\u0647\u0631 **\u0625\u0646\u0633\u0627\u0646 \u0648\u0627\u0636\u062D** (\u0634\u062E\u0635/\u0648\u062C\u0647/\u062C\u0633\u0645 \u0628\u0634\u0631\u064A\u060C \u0628\u0645\u0627 \u0641\u064A \u0630\u0644\u0643 \u0648\u062C\u0647 \u0625\u0646\u0633\u0627\u0646 \u0645\u063A\u0637\u0649 \u0628\u0628\u0644\u0648\u0631/\u062F\u0628\u0644/\u0642\u0646\u0627\u0639) \u0623\u0648 **\u062D\u064A\u0648\u0627\u0646/\u0637\u064A\u0631 \u0648\u0627\u0636\u062D**.
+2. **\u0627\u0644\u0634\u0631\u0643 \u0627\u0644\u0635\u0631\u064A\u062D \u0648\u0627\u0644\u062D\u0631\u0627\u0645 \u0627\u0644\u0648\u0627\u0636\u062D = \u0645\u062D\u0638\u0648\u0631 (isProhibited: true):**
+   - \u0623\u0635\u0646\u0627\u0645 \u0648\u0623\u0648\u062B\u0627\u0646 \u0648\u0637\u0644\u0627\u0633\u0645 \u0648\u0633\u062D\u0631 \u0623\u0648 \u0639\u0631\u064A/\u062A\u0628\u0631\u062C/\u062E\u0645\u0648\u0631/\u0627\u0633\u062A\u0647\u0632\u0627\u0621 \u0635\u0631\u064A\u062D \u0628\u0627\u0644\u062F\u064A\u0646.
+3. **\u0643\u0644 \u062C\u0645\u0627\u062F \u0645\u0633\u0645\u0648\u062D \u0648\u0639\u0627\u062F\u064A 100% (isProhibited: false):**
+   - \u0623\u064A \u062C\u0645\u0627\u062F \u0645\u062B\u0644: \u0643\u0646\u0628\u0629\u060C \u0637\u0627\u0648\u0644\u0629\u060C \u0643\u0631\u0633\u064A\u060C \u0623\u062B\u0627\u062B\u060C \u063A\u0631\u0641\u060C \u0645\u0628\u0627\u0646\u064D\u060C \u0642\u0635\u0648\u0631\u060C \u0645\u0633\u0627\u062C\u062F\u060C \u0633\u064A\u0627\u0631\u0627\u062A\u060C \u0643\u062A\u0628\u060C \u0645\u0635\u0627\u0628\u064A\u062D\u060C \u0633\u0627\u0639\u0627\u062A\u060C \u0637\u0628\u064A\u0639\u0629\u060C \u0623\u0634\u062C\u0627\u0631\u060C \u062C\u0628\u0627\u0644\u060C \u0628\u062D\u0627\u0631\u060C \u0633\u0645\u0627\u0621\u060C \u0636\u0628\u0627\u0628\u060C \u0632\u062E\u0627\u0631\u0641\u060C \u0623\u0648 \u0638\u0644\u0627\u0644 \u0648\u0623\u0634\u0643\u0627\u0644 \u063A\u064A\u0631 \u0648\u0627\u0636\u062D\u0629. \u0644\u0627 \u062A\u0631\u0641\u0636 \u0623\u064A \u062C\u0645\u0627\u062F \u0623\u0648 \u0623\u062B\u0627\u062B \u0623\u0628\u062F\u0627\u064B.
 
 \u0623\u062C\u0628 \u0628\u0635\u064A\u063A\u0629 JSON \u0641\u0642\u0637 \u0628\u062F\u0648\u0646 \u0623\u064A \u0646\u0635 \u062E\u0627\u0631\u062C JSON:
 {"isProhibited": true, "reason": "\u0630\u0643\u0631 \u0627\u0644\u0633\u0628\u0628 \u0628\u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0628\u0627\u062E\u062A\u0635\u0627\u0631"} \u0623\u0648 {"isProhibited": false, "reason": ""}`;
